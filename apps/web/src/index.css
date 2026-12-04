@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --hg-bg: #f4f7f6;
+    --hg-surface: #ffffff;
+    --hg-surface-alt: #f8fafc;
+    --hg-ink: #0f172a;
+    --hg-muted: #475569;
+    --hg-accent: #065f46;
+    --hg-accent-ink: #ffffff;
+    --hg-accent-soft: #ecfdf5;
+    --hg-border: #cbd5e1;
+    --hg-danger: #b91c1c;
+    --hg-danger-soft: #fef2f2;
+    --hg-warn: #b45309;
+    --hg-warn-soft: #fffbeb;
+  }
+
+  [data-contrast="sunlight"] {
+    --hg-bg: #ffffff;
+    --hg-surface: #ffffff;
+    --hg-surface-alt: #ffffff;
+    --hg-ink: #000000;
+    --hg-muted: #000000;
+    --hg-accent: #000000;
+    --hg-accent-ink: #ffdd00;
+    --hg-accent-soft: #ffdd00;
+    --hg-border: #000000;
+    --hg-danger: #000000;
+    --hg-danger-soft: #ffdd00;
+    --hg-warn: #000000;
+    --hg-warn-soft: #ffdd00;
+  }
+
+  html {
+    font-family: "Inter", "Noto Naskh Arabic", system-ui, -apple-system, sans-serif;
+    background-color: var(--hg-bg);
+    color: var(--hg-ink);
+  }
+
+  html[dir="rtl"] {
+    font-family: "Noto Naskh Arabic", "Inter", system-ui, -apple-system, sans-serif;
+    line-height: 1.75;
+  }
+}
+
+.num-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}
+
+.hg-surface {
+  background-color: var(--hg-surface);
+  color: var(--hg-ink);
+  border-color: var(--hg-border);
+}
+
+.hg-surface-alt {
+  background-color: var(--hg-surface-alt);
+  color: var(--hg-ink);
+  border-color: var(--hg-border);
+}
+
+.hg-muted {
+  color: var(--hg-muted);
+}
+
+.hg-accent {
+  background-color: var(--hg-accent);
+  color: var(--hg-accent-ink);
+}
+
+.hg-accent-soft {
+  background-color: var(--hg-accent-soft);
+  color: var(--hg-ink);
+  border-color: var(--hg-accent);
+}
+
+.hg-danger-soft {
+  background-color: var(--hg-danger-soft);
+  color: var(--hg-danger);
+  border-color: var(--hg-danger);
+}
+
+.hg-warn-soft {
+  background-color: var(--hg-warn-soft);
+  color: var(--hg-warn);
+  border-color: var(--hg-warn);
+}
+
+[data-contrast="sunlight"] * {
+  box-shadow: none !important;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

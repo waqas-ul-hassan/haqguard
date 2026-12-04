@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="HaqGuard Shield">
+  <rect width="512" height="512" rx="96" fill="#065f46" />
+  <path
+    d="M256 72L108 132v118c0 98 63 188 148 216 85-28 148-118 148-216V132L256 72z"
+    fill="#ecfdf5"
+  />
+  <path
+    d="M276 144l-84 128h68l-24 96 84-128h-68l24-96z"
+    fill="#065f46"
+  />
+</svg>

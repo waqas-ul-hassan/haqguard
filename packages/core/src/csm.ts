@@ -1,0 +1,630 @@
+import { NEPRA_DATA } from './data.js';
+import { formatPaisaAsPkr } from './parser.js';
+import type { BillAuditInput, CsmFinding } from './schemas.js';
+import type { BillComparisonResult } from './tariff.js';
+
+export type RolloverDisambiguationKind =
+  | 'NONE'
+  | 'MCO_VERIFIED'
+  | 'MCO_NEEDS_4_READINGS'
+  | 'MCO_MISMATCH'
+  | 'ROLLOVER_CONFIRMED'
+  | 'TYPO_OR_INVERSION';
+
+export interface WallMeterDisambiguationResult {
+  wallMeterError: boolean;
+  wallMeterExcessUnits: number;
+  disambiguationKind: RolloverDisambiguationKind;
+  rolloverDigits: number | null;
+  computedUnits: number | null;
+  finding: CsmFinding | null;
+}
+
+export interface PaymentCutoffInput {
+  paidAtIso: string;
+  dueDateIso: string;
+  channel: 'bank_branch' | 'nayapay' | 'jazzcash' | 'easypaisa' | 'raast' | '1link';
+  lpsChargedPaisa?: number;
+  consumerRef?: string;
+}
+
+export interface PaymentCutoffResult {
+  pktDateString: string;
+  pktHour: number;
+  dueDatePktString: string;
+  afterCutoffOrSettlementLag: boolean;
+  doNotDoublePay: boolean;
+  slaWaiverHours: number;
+  citation: string;
+  alertEn: string;
+  alertUr: string;
+  waiverDraftEn: string;
+  waiverDraftUr: string;
+}
+
+export interface InstallmentAuditInput {
+  principalPaisa: number;
+  totalInstallments: number;
+  installmentNumber: number;
+  daysElapsedInInstallment: number;
+  chargedMarkupPaisa: number;
+  paidOnTime: boolean;
+  computerizedRevisedBillIssued: boolean;
+}
+
+export interface InstallmentAuditResult {
+  expectedMarkupPaisa: number;
+  flatFourteenPercentPaisa: number;
+  overchargePaisa: number;
+  isFirstInstallmentZeroMarkup: boolean;
+  flatOverchargeDetected: boolean;
+  requiresComputerizedRevisedBill: boolean;
+  citation: string;
+  finding: CsmFinding;
+}
+
+export interface RcoFeeAuditInput {
+  arrearAmountPaisa: number;
+  meterRemovedWithEro: boolean;
+  chargedRcoFeePaisa: number;
+}
+
+export interface RcoFeeAuditResult {
+  statutoryFeePaisa: number;
+  overchargePaisa: number;
+  citation: string;
+  finding: CsmFinding;
+}
+
+export interface ScamCheckResult {
+  verdict: 'SAFE_OFFICIAL' | 'SUSPICIOUS_SCAM' | 'UNVERIFIED_EXTERNAL';
+  allowlistedHostMatched: string | null;
+  extractedHosts: string[];
+  redFlagsEn: string[];
+  redFlagsUr: string[];
+}
+
+export interface SolarNetBillingInput {
+  sanctionedLoadKw: number;
+  mdiKw: number;
+  peakImportUnits: number;
+  offPeakImportUnits: number;
+  offPeakExportUnits: number;
+  isExistingGrandfatheredSystem: boolean;
+  plannedCapacityModification: boolean;
+}
+
+export interface SolarNetBillingResult {
+  sros: string[];
+  chargeableLoadKw: number;
+  fixedChargePaisa: number;
+  peakImportCostPaisa: number;
+  offPeakImportCostPaisa: number;
+  netOffPeakUnits: number;
+  grandfatheredProtected: boolean;
+  guidanceEn: string[];
+  guidanceUr: string[];
+}
+
+export function auditProRataTrap(
+  input: BillAuditInput,
+  comparison: BillComparisonResult
+): CsmFinding | null {
+  const stdDays = NEPRA_DATA.csmRules.standardBillingDays;
+  if (input.billingDays <= stdDays) {
+    return null;
+  }
+
+  const normalized = comparison.expected.normalizedUnits30d;
+  const hasFinancialOrSlabImpact =
+    comparison.proRataOverchargePaisa > 0 || comparison.protectedStatusLostByDaysTrap;
+
+  return {
+    ruleId: 'CSM_6_1_1_1_PRO_RATA',
+    citation: 'NEPRA CSM 6.1.1.1',
+    severity: hasFinancialOrSlabImpact ? 'violation' : 'warn',
+    titleEn: `Pro-Rata >${stdDays}-Day Billing Cycle (${input.billingDays} days)`,
+    titleUr: `${stdDays} دن سے زائد بلنگ سائیکل (${input.billingDays} دن)`,
+    summaryEn: comparison.protectedStatusLostByDaysTrap
+      ? `${input.billedUnits} units over ${input.billingDays} days normalize to ${normalized} units/30d, preserving Protected status and saving ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)}.`
+      : `${input.billedUnits} units over ${input.billingDays} days normalize to ${normalized} units/30d under CSM 6.1.1.1 (impact ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)}).`,
+    summaryUr: comparison.protectedStatusLostByDaysTrap
+      ? `${input.billingDays} دنوں کے ${input.billedUnits} یونٹس 30 دن کے حساب سے ${normalized} یونٹ بنتے ہیں جس سے پروٹیکٹڈ حیثیت برقرار رہتی ہے اور ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)} بچتے ہیں۔`
+      : `${input.billingDays} دنوں کے ${input.billedUnits} یونٹس کی 30 دن کے حساب سے پیمائش ${normalized} یونٹ بنتی ہے۔`,
+    estimatedImpactPaisa: comparison.proRataOverchargePaisa
+  };
+}
+
+export function auditWallMeterAndRollover(
+  input: BillAuditInput
+): WallMeterDisambiguationResult {
+  const tolerance = NEPRA_DATA.csmRules.wallMeterToleranceKwh;
+  const prev = input.previousReading;
+  const curr = input.billCurrentReading;
+  const wall = input.wallMeterReading;
+
+  if (wall !== undefined && curr !== undefined && curr > wall + tolerance) {
+    const excess = Number((curr - wall).toFixed(1));
+    return {
+      wallMeterError: true,
+      wallMeterExcessUnits: excess,
+      disambiguationKind: 'NONE',
+      rolloverDigits: null,
+      computedUnits: wall - (prev ?? 0),
+      finding: {
+        ruleId: 'WALL_METER_INFLATION',
+        citation: 'NEPRA CSM Ch. 6 Reading Verification',
+        severity: 'violation',
+        titleEn: `Wall-Meter Over-Reading (+${excess} kWh)`,
+        titleUr: `دیوار میٹر سے زائد ریڈنگ (+${excess} یونٹ)`,
+        summaryEn: `Bill reading (${curr}) exceeds physical wall meter (${wall}) by ${excess} kWh (tolerance ±${tolerance} kWh).`,
+        summaryUr: `بل کی ریڈنگ (${curr}) اصل میٹر (${wall}) سے ${excess} یونٹ زیادہ ہے۔`,
+        estimatedImpactPaisa: 0
+      }
+    };
+  }
+
+  if (prev !== undefined && curr !== undefined && curr < prev) {
+    if (input.mcoReadings) {
+      const { oldMeterPrev, oldMeterFinal, newMeterInitial, newMeterCurrent } = input.mcoReadings;
+      const mcoUnits = (oldMeterFinal - oldMeterPrev) + (newMeterCurrent - newMeterInitial);
+      const matches = Math.abs(mcoUnits - input.billedUnits) <= tolerance;
+      return {
+        wallMeterError: false,
+        wallMeterExcessUnits: 0,
+        disambiguationKind: matches ? 'MCO_VERIFIED' : 'MCO_MISMATCH',
+        rolloverDigits: null,
+        computedUnits: mcoUnits,
+        finding: {
+          ruleId: 'CSM_MCO_4_READING_SUM',
+          citation: 'NEPRA CSM Mid-Month MCO Rule',
+          severity: matches ? 'info' : 'violation',
+          titleEn: matches ? 'Mid-Month MCO 4-Reading Sum Verified' : 'Mid-Month MCO Reading Mismatch',
+          titleUr: matches ? 'درمیانی ماہ ایم سی او 4 ریڈنگ درست ہے' : 'ایم سی او میٹر تبدیلی ریڈنگ میں فرق',
+          summaryEn: `4-reading MCO sum equals ${mcoUnits} kWh vs billed ${input.billedUnits} kWh.`,
+          summaryUr: `پرانے اور نئے میٹر کی چاروں ریڈنگز کا مجموعہ ${mcoUnits} یونٹ بمقابلہ بل ${input.billedUnits} یونٹ ہے۔`,
+          estimatedImpactPaisa: 0
+        }
+      };
+    }
+
+    if (input.meterStatusCode === 'MCO') {
+      return {
+        wallMeterError: false,
+        wallMeterExcessUnits: 0,
+        disambiguationKind: 'MCO_NEEDS_4_READINGS',
+        rolloverDigits: null,
+        computedUnits: null,
+        finding: {
+          ruleId: 'CSM_MCO_NEEDS_4_READINGS',
+          citation: 'NEPRA CSM Mid-Month MCO Rule',
+          severity: 'warn',
+          titleEn: 'Meter Change Order (MCO) Requires 4 Readings',
+          titleUr: 'میٹر تبدیلی (ایم سی او) کے لیے 4 ریڈنگز درکار ہیں',
+          summaryEn: 'Current reading is below previous due to MCO. Enter old (prev/final) and new (initial/current) readings to audit.',
+          summaryUr: 'میٹر تبدیلی کی وجہ سے موجودہ ریڈنگ کم ہے۔ آڈٹ کے لیے پرانے اور نئے میٹر کی چاروں ریڈنگز درج کریں۔',
+          estimatedImpactPaisa: 0
+        }
+      };
+    }
+
+    for (const digits of NEPRA_DATA.csmRules.rolloverDigitLengths) {
+      const modulus = 10 ** digits;
+      if (prev < modulus) {
+        const rolloverUnits = modulus - prev + curr;
+        if (Math.abs(rolloverUnits - input.billedUnits) <= tolerance) {
+          return {
+            wallMeterError: false,
+            wallMeterExcessUnits: 0,
+            disambiguationKind: 'ROLLOVER_CONFIRMED',
+            rolloverDigits: digits,
+            computedUnits: rolloverUnits,
+            finding: {
+              ruleId: 'METER_DIAL_ROLLOVER',
+              citation: `NEPRA CSM ${digits}-Digit Rollover Math (10^${digits})`,
+              severity: 'info',
+              titleEn: `${digits}-Digit Meter Rollover Confirmed (${rolloverUnits} kWh)`,
+              titleUr: `${digits} ہندسوں والے میٹر کا رول اوور درست ہے (${rolloverUnits} یونٹ)`,
+              summaryEn: `Dial wrapped past ${modulus}: (${modulus} - ${prev}) + ${curr} = ${rolloverUnits} kWh matching billed units.`,
+              summaryUr: `میٹر ${modulus} سے گھوم کر واپس آیا: کل یونٹ ${rolloverUnits} بل سے مطابقت رکھتے ہیں۔`,
+              estimatedImpactPaisa: 0
+            }
+          };
+        }
+      }
+    }
+
+    return {
+      wallMeterError: true,
+      wallMeterExcessUnits: 0,
+      disambiguationKind: 'TYPO_OR_INVERSION',
+      rolloverDigits: null,
+      computedUnits: null,
+      finding: {
+        ruleId: 'READING_TYPO_INVERSION',
+        citation: 'NEPRA CSM Ch. 6 Reading Audit',
+        severity: 'violation',
+        titleEn: 'Reading Inversion / Clerk Typo Detected (Curr < Prev)',
+        titleUr: 'میٹر ریڈنگ کی غلط اندراج / الٹ ریڈنگ',
+        summaryEn: `Current reading (${curr}) is lower than previous (${prev}) without valid 5/6-digit rollover or MCO 4-reading match.`,
+        summaryUr: `موجودہ ریڈنگ (${curr}) پچھلی ریڈنگ (${prev}) سے کم ہے اور نہ رول اوور یا ایم سی او ثابت ہوا۔`,
+        estimatedImpactPaisa: 0
+      }
+    };
+  }
+
+  return {
+    wallMeterError: false,
+    wallMeterExcessUnits: 0,
+    disambiguationKind: 'NONE',
+    rolloverDigits: null,
+    computedUnits: null,
+    finding: null
+  };
+}
+
+export function auditVacantSSShield(
+  input: BillAuditInput,
+  comparison: BillComparisonResult
+): CsmFinding | null {
+  const isZeroUnitOrSS =
+    input.meterStatusCode === 'SS' ||
+    input.isVacantPremises ||
+    (input.billedUnits === 0 && input.billedDetectionOrAveragePaisa > 0);
+
+  if (!isZeroUnitOrSS) {
+    return null;
+  }
+
+  const unlawfulArrearsPaisa = Math.max(
+    input.billedDetectionOrAveragePaisa,
+    input.billedTotalPaisa !== undefined
+      ? Math.max(0, input.billedTotalPaisa - comparison.expected.totalPayablePaisa)
+      : 0
+  );
+
+  if (unlawfulArrearsPaisa <= 0 && input.meterStatusCode !== 'SS' && !input.isVacantPremises) {
+    return null;
+  }
+
+  return {
+    ruleId: 'CSM_4_3_6_VACANT_SS_SHIELD',
+    citation: 'NEPRA CSM 4.3.6',
+    severity: unlawfulArrearsPaisa > 0 ? 'violation' : 'info',
+    titleEn: 'Vacant / "SS" 0-Unit Detection Bill Shield',
+    titleUr: 'خالی گھر / صفر یونٹ (SS) ڈیٹیکشن بل تحفظ',
+    summaryEn:
+      unlawfulArrearsPaisa > 0
+        ? `Unoccupied/SS premises cannot be billed arbitrary detection or average arrears (${formatPaisaAsPkr(unlawfulArrearsPaisa)} excess over ${formatPaisaAsPkr(comparison.expected.totalPayablePaisa)} minimum charge).`
+        : `Premises marked vacant/SS: only statutory minimum charge (${formatPaisaAsPkr(comparison.expected.totalPayablePaisa)}) applies.`,
+    summaryUr:
+      unlawfulArrearsPaisa > 0
+        ? `بند یا خالی گھر پر اوسط یا ڈیٹیکشن بل (${formatPaisaAsPkr(unlawfulArrearsPaisa)} زائد) غیر قانونی ہے؛ صرف کم از کم چارج (${formatPaisaAsPkr(comparison.expected.totalPayablePaisa)}) لاگو ہے۔`
+        : `خالی گھر/ایس ایس کی صورت میں صرف قانونی کم از کم چارج لاگو ہے۔`,
+    estimatedImpactPaisa: unlawfulArrearsPaisa,
+    checklistEn: [
+      'Attach zero/minimal SNGPL or SSGC gas bill and water bill proving non-occupancy',
+      'Attach dated wall-meter photo showing static 0-consumption reading',
+      'Submit written CSM 4.3.6 minimum-charge correction request to SDO'
+    ],
+    checklistUr: [
+      'غیر موجودگی کے ثبوت کے لیے صفر گیس یا پانی کا بل منسلک کریں',
+      'تاریخی دیوار میٹر کی تصویر منسلک کریں جس میں یونٹ ساکت ہوں',
+      'ایس ڈی او کو CSM 4.3.6 کے تحت درست بل کی تحریری درخواست دیں'
+    ]
+  };
+}
+
+export function auditTenantProtection(input: BillAuditInput): CsmFinding | null {
+  if (!input.isTenantWithoutLandlordCnic && !input.hasPendingWrittenComplaint) {
+    return null;
+  }
+
+  return {
+    ruleId: 'CSM_8_2_9_TENANT_DISCONNECTION_SHIELD',
+    citation: 'NEPRA CSM 8.2.9',
+    severity: 'info',
+    titleEn: 'Tenant Protection & Pending-Complaint Disconnection Bar',
+    titleUr: 'کرایہ دار تحفظ اور زیر التوا شکایت پر بجلی منقطع نہ کرنے کا قانون',
+    summaryEn:
+      'Under NEPRA CSM 8.2.9, electricity supply cannot be disconnected while a written billing complaint is pending. Tenants may file directly using tenancy agreement + consumer Ref No. via SDO, CCMS, or Wafaqi Mohtasib without landlord CNIC.',
+    summaryUr:
+      'نیپرا CSM 8.2.9 کے تحت تحریری بل شکایت زیر التوا ہونے تک بجلی منقطع نہیں کی جا سکتی۔ کرایہ دار مالک مکان کے شناختی کارڈ کے بغیر کرایہ نامہ اور ریفرنس نمبر کے ساتھ ایس ڈی او، سی سی ایم ایس یا وفاقی محتسب سے رجوع کر سکتا ہے۔',
+    estimatedImpactPaisa: 0
+  };
+}
+
+export function auditPtvFeeViolation(input: BillAuditInput): CsmFinding | null {
+  const expectedPtv = NEPRA_DATA.taxesAndSurcharges.ptvFeePaisa;
+  if (input.billedPtvFeePaisa <= expectedPtv) {
+    return null;
+  }
+  const excess = input.billedPtvFeePaisa - expectedPtv;
+  return {
+    ruleId: 'PTV_FEE_ABOLISHED',
+    citation: `Federal Abolition effective ${NEPRA_DATA.meta.ptvFeeEffectiveZeroDate}`,
+    severity: 'violation',
+    titleEn: `Unlawful PTV Fee Billed (${formatPaisaAsPkr(excess)})`,
+    titleUr: `غیر قانونی پی ٹی وی فیس (${formatPaisaAsPkr(excess)})`,
+    summaryEn: `PTV Fee is Rs 0 since ${NEPRA_DATA.meta.ptvFeeEffectiveZeroDate}; remove ${formatPaisaAsPkr(excess)} from payable amount.`,
+    summaryUr: `${NEPRA_DATA.meta.ptvFeeEffectiveZeroDate} سے پی ٹی وی فیس صفر ہے؛ ${formatPaisaAsPkr(excess)} منہا کروائیں۔`,
+    estimatedImpactPaisa: excess
+  };
+}
+
+function toPktComponents(isoTimestamp: string): { dateStr: string; hour: number } {
+  const parsedMs = Date.parse(isoTimestamp);
+  const safeMs = Number.isFinite(parsedMs) ? parsedMs : 0;
+  const pktMs = safeMs + NEPRA_DATA.csmRules.pktUtcOffsetMinutes * 60_000;
+  const pktDate = new Date(pktMs);
+  const yyyy = pktDate.getUTCFullYear();
+  const mm = String(pktDate.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(pktDate.getUTCDate()).padStart(2, '0');
+  return {
+    dateStr: `${yyyy}-${mm}-${dd}`,
+    hour: pktDate.getUTCHours()
+  };
+}
+
+export function auditPaymentCutoff(input: PaymentCutoffInput): PaymentCutoffResult {
+  const { csmRules } = NEPRA_DATA;
+  const paidPkt = toPktComponents(input.paidAtIso);
+  const duePkt = input.dueDateIso.slice(0, 10);
+
+  const cutoffHour =
+    input.channel === 'bank_branch'
+      ? csmRules.bankClearingCutoffHourPkt
+      : csmRules.walletCutoffHourPkt;
+
+  const paidOnDueDate = paidPkt.dateStr === duePkt;
+  const paidBeforeDueDate = paidPkt.dateStr < duePkt;
+  const afterCutoffOrSettlementLag =
+    paidOnDueDate && paidPkt.hour >= cutoffHour;
+
+  const doNotDoublePay = paidBeforeDueDate || paidOnDueDate;
+
+  const refLabel = input.consumerRef ? `Ref #${input.consumerRef}` : 'consumer account';
+
+  return {
+    pktDateString: paidPkt.dateStr,
+    pktHour: paidPkt.hour,
+    dueDatePktString: duePkt,
+    afterCutoffOrSettlementLag,
+    doNotDoublePay,
+    slaWaiverHours: csmRules.lpsWaiverSlaHours,
+    citation: 'NEPRA CSM 10.3.1(d)',
+    alertEn: doNotDoublePay
+      ? `DO NOT DOUBLE-PAY! Your ${input.channel} receipt (${paidPkt.dateStr} ${String(paidPkt.hour).padStart(2, '0')}:xx PKT) falls on/before due date ${duePkt}. Retain bank scroll/TXN ID and demand ${csmRules.lpsWaiverSlaHours}-hour LPS waiver under CSM 10.3.1(d).`
+      : `Payment occurred on ${paidPkt.dateStr} PKT after due date ${duePkt}; confirm next bill reflects credit before paying again.`,
+    alertUr: doNotDoublePay
+      ? `دوبارہ ادائیگی ہرگز نہ کریں! آپ کی ${input.channel} رسید (${paidPkt.dateStr} پاکستانی وقت) آخری تاریخ ${duePkt} یا اس سے پہلے کی ہے۔ بینک اسکرول/ٹرانزیکشن آئی ڈی محفوظ رکھیں اور CSM 10.3.1(d) کے تحت ${csmRules.lpsWaiverSlaHours} گھنٹے میں سرچارج معافی مانگیں۔`
+      : `ادائیگی آخری تاریخ ${duePkt} کے بعد ${paidPkt.dateStr} کو ہوئی؛ دوبارہ ادائیگی سے پہلے کھاتہ چیک کریں۔`,
+    waiverDraftEn: `Subject: CSM 10.3.1(d) Payment Posting & LPS Waiver (${refLabel}) — Payment was executed via ${input.channel} on ${paidPkt.dateStr} PKT against due date ${duePkt}. Per NEPRA CSM 10.3.1(d), please reconcile scroll/1LINK settlement within ${csmRules.lpsWaiverSlaHours} hours and waive any Late Payment Surcharge.`,
+    waiverDraftUr: `موضوع: CSM 10.3.1(d) کے تحت ادائیگی کی تصدیق اور لیٹ فیس معافی (${refLabel}) — ادائیگی ${input.channel} کے ذریعے ${paidPkt.dateStr} کو آخری تاریخ ${duePkt} کے مطابق کی گئی۔ براہ کرم ${csmRules.lpsWaiverSlaHours} گھنٹوں میں اسکرول درست کر کے لیٹ پیمنٹ سرچارج معاف کریں۔`
+  };
+}
+
+export function auditInstallmentMarkup(input: InstallmentAuditInput): InstallmentAuditResult {
+  const { csmRules } = NEPRA_DATA;
+  const isFirstInstallmentZeroMarkup = input.installmentNumber === 1 && input.paidOnTime;
+  const expectedMarkupPaisa = isFirstInstallmentZeroMarkup
+    ? Math.round(
+        (input.principalPaisa * csmRules.installmentFirstOnTimeMarkupBps) / 10000
+      )
+    : Math.round(
+        (input.principalPaisa *
+          csmRules.installmentAnnualMarkupBps *
+          input.daysElapsedInInstallment) /
+          (10000 * csmRules.daysInYear)
+      );
+
+  const flatFourteenPercentPaisa = Math.round(
+    (input.principalPaisa * csmRules.installmentAnnualMarkupBps) / 10000
+  );
+  const overchargePaisa = Math.max(0, input.chargedMarkupPaisa - expectedMarkupPaisa);
+  const flatOverchargeDetected =
+    input.chargedMarkupPaisa > expectedMarkupPaisa + 100 &&
+    input.chargedMarkupPaisa >= Math.round(flatFourteenPercentPaisa * 0.9);
+  const requiresComputerizedRevisedBill = !input.computerizedRevisedBillIssued;
+
+  return {
+    expectedMarkupPaisa,
+    flatFourteenPercentPaisa,
+    overchargePaisa,
+    isFirstInstallmentZeroMarkup,
+    flatOverchargeDetected,
+    requiresComputerizedRevisedBill,
+    citation: 'NEPRA CSM 6.8.2 & 6.8.4',
+    finding: {
+      ruleId: 'CSM_6_8_2_INSTALLMENT_MARKUP',
+      citation: 'NEPRA CSM 6.8.2 & 6.8.4',
+      severity: overchargePaisa > 100 || requiresComputerizedRevisedBill ? 'violation' : 'info',
+      titleEn: 'Installment Markup & Computerized Revised Bill Audit',
+      titleUr: 'اقساط پر مارک اپ اور کمپیوٹرائزڈ نظرثانی شدہ بل کا آڈٹ',
+      summaryEn: isFirstInstallmentZeroMarkup
+        ? `1st on-time installment carries 0% markup (expected Rs 0; charged ${formatPaisaAsPkr(input.chargedMarkupPaisa)}). ${requiresComputerizedRevisedBill ? 'CSM 6.8.4 requires a computerized revised bill.' : ''}`
+        : `Pro-rata 14% p.a. markup for ${input.daysElapsedInInstallment} days is ${formatPaisaAsPkr(expectedMarkupPaisa, true)} vs charged ${formatPaisaAsPkr(input.chargedMarkupPaisa, true)}${flatOverchargeDetected ? ' (flat 14% clerk overcharge detected!)' : ''}.`,
+      summaryUr: isFirstInstallmentZeroMarkup
+        ? `وقت پر پہلی قسط پر 0% مارک اپ ہے (متوقع Rs 0؛ وصول شدہ ${formatPaisaAsPkr(input.chargedMarkupPaisa)})۔`
+        : `${input.daysElapsedInInstallment} دنوں کا 14% سالانہ متناسب مارک اپ ${formatPaisaAsPkr(expectedMarkupPaisa, true)} بنتا ہے بمقابلہ وصول شدہ ${formatPaisaAsPkr(input.chargedMarkupPaisa, true)}۔`,
+      estimatedImpactPaisa: overchargePaisa
+    }
+  };
+}
+
+export function auditRcoFee(input: RcoFeeAuditInput): RcoFeeAuditResult {
+  const { rcoFeeSlabs } = NEPRA_DATA.csmRules;
+  let statutoryFeePaisa = 0;
+
+  if (input.meterRemovedWithEro) {
+    const matched = rcoFeeSlabs.find(
+      (slab) => slab.maxArrearPaisa === null || input.arrearAmountPaisa <= slab.maxArrearPaisa
+    );
+    statutoryFeePaisa = matched ? matched.feePaisa : 0;
+  }
+
+  const overchargePaisa = Math.max(0, input.chargedRcoFeePaisa - statutoryFeePaisa);
+
+  return {
+    statutoryFeePaisa,
+    overchargePaisa,
+    citation: 'NEPRA CSM 8.5.3',
+    finding: {
+      ruleId: 'CSM_8_5_3_RCO_FEE',
+      citation: 'NEPRA CSM 8.5.3',
+      severity: overchargePaisa > 0 ? 'violation' : 'info',
+      titleEn: 'Statutory Reconnection Order (RCO) Fee Audit',
+      titleUr: 'قانونی آر سی او (بجلی بحالی) فیس کا آڈٹ',
+      summaryEn: !input.meterRemovedWithEro
+        ? `Meter was not physically removed under an ERO: statutory RCO fee is Rs 0 (overcharge ${formatPaisaAsPkr(overchargePaisa)}).`
+        : `Statutory RCO fee for ${formatPaisaAsPkr(input.arrearAmountPaisa)} arrears is ${formatPaisaAsPkr(statutoryFeePaisa)} (charged ${formatPaisaAsPkr(input.chargedRcoFeePaisa)}).`,
+      summaryUr: !input.meterRemovedWithEro
+        ? `ای آر او کے تحت میٹر نہ اترنے کی صورت میں آر سی او فیس صفر ہے (زائد وصولی ${formatPaisaAsPkr(overchargePaisa)})۔`
+        : `${formatPaisaAsPkr(input.arrearAmountPaisa)} بقایاجات پر قانونی آر سی او فیس ${formatPaisaAsPkr(statutoryFeePaisa)} ہے۔`,
+      estimatedImpactPaisa: overchargePaisa
+    }
+  };
+}
+
+function parseHttpUrlParts(
+  rawUrl: string
+): { protocol: string; hostname: string } | null {
+  const match = rawUrl.match(/^(https?):\/\/([^/?#]+)(?:[/?#]|$)/i);
+  if (!match || !match[1] || !match[2]) {
+    return null;
+  }
+  const protocol = `${match[1].toLowerCase()}:`;
+  const authority = match[2];
+  const hostWithoutAuth = authority.includes('@')
+    ? (authority.split('@').pop() ?? '')
+    : authority;
+  const hostname = hostWithoutAuth.replace(/:\d+$/, '').toLowerCase();
+  if (!hostname || !hostname.includes('.')) {
+    return null;
+  }
+  return { protocol, hostname };
+}
+
+export function verifySubsidyUrlOrMessage(input: string): ScamCheckResult {
+  const { officialAllowlistedHosts, shortenerHosts } = NEPRA_DATA.csmRules;
+  const redFlagsEn: string[] = [];
+  const redFlagsUr: string[] = [];
+  const extractedHosts: string[] = [];
+  let allowlistedHostMatched: string | null = null;
+
+  const urlMatches = input.match(/https?:\/\/[^\s<>()]+/gi) ?? [];
+  for (const rawUrl of urlMatches) {
+    const parsed = parseHttpUrlParts(rawUrl);
+    if (!parsed) {
+      redFlagsEn.push(`Malformed URL detected (${rawUrl}).`);
+      redFlagsUr.push(`ناقص لنک (${rawUrl})۔`);
+      continue;
+    }
+
+    const host = parsed.hostname;
+    extractedHosts.push(host);
+
+    if (officialAllowlistedHosts.includes(host)) {
+      if (parsed.protocol !== 'https:') {
+        redFlagsEn.push(`Non-HTTPS official link detected (${rawUrl}).`);
+        redFlagsUr.push(`غیر محفوظ لنک (${rawUrl})۔`);
+      } else {
+        allowlistedHostMatched = host;
+      }
+    } else if (shortenerHosts.includes(host)) {
+      redFlagsEn.push(`URL shortener detected (${host}) — never enter bill/personal details.`);
+      redFlagsUr.push(`مختصر لنک (${host}) مشکوک ہے — ذاتی معلومات ہرگز نہ دیں۔`);
+    } else {
+      redFlagsEn.push(
+        `Non-official domain (${host}). Only ${officialAllowlistedHosts.join(' and ')} are allowlisted.`
+      );
+      redFlagsUr.push(
+        `غیر سرکاری ویب سائٹ (${host})۔ صرف ${officialAllowlistedHosts.join(' اور ')} مستند ہیں۔`
+      );
+    }
+  }
+
+  if (/\b\d{5}-\d{7}-\d\b|\bcnic\b|شناختی\s*کارڈ/i.test(input)) {
+    redFlagsEn.push('Requests CNIC number — HaqGuard and official subsidy checks never demand CNIC via random SMS/QR.');
+    redFlagsUr.push('شناختی کارڈ نمبر طلب کیا جا رہا ہے — مشکوک پیغام سے بچیں۔');
+  }
+
+  if (/\b(otp|pin|verification code)\b|کوڈ|او\s*ٹی\s*پی/i.test(input)) {
+    redFlagsEn.push('Requests OTP/PIN — high-risk phishing indicator.');
+    redFlagsUr.push('او ٹی پی یا پن کوڈ مانگا جا رہا ہے — یہ فراڈ کی علامت ہے۔');
+  }
+
+  if (/\b(jazzcash|easypaisa|nayapay|sadapay)\b|03\d{2}[-\s]?\d{7}/i.test(input)) {
+    redFlagsEn.push('Personal wallet/mobile payment demand detected — DISCO fees are paid only via 1LINK bill ID, never personal accounts.');
+    redFlagsUr.push('ذاتی موبائل اکاؤنٹ (جاز کیش/ایزی پیسہ) پر رقم طلب کی جا رہی ہے — سرکاری بل صرف 1LINK سے ادا ہوتے ہیں۔');
+  }
+
+  if (redFlagsEn.length > 0) {
+    return {
+      verdict: 'SUSPICIOUS_SCAM',
+      allowlistedHostMatched,
+      extractedHosts,
+      redFlagsEn,
+      redFlagsUr
+    };
+  }
+
+  if (allowlistedHostMatched) {
+    return {
+      verdict: 'SAFE_OFFICIAL',
+      allowlistedHostMatched,
+      extractedHosts,
+      redFlagsEn,
+      redFlagsUr
+    };
+  }
+
+  return {
+    verdict: 'UNVERIFIED_EXTERNAL',
+    allowlistedHostMatched: null,
+    extractedHosts,
+    redFlagsEn: ['No allowlisted PITC domain (css.pitc.com.pk / ccms.pitc.com.pk) found.'],
+    redFlagsUr: ['کوئی مستند پی آئی ٹی سی ڈومین (css.pitc.com.pk یا ccms.pitc.com.pk) موجود نہیں۔']
+  };
+}
+
+export function evaluateSolarNetBilling(
+  input: SolarNetBillingInput
+): SolarNetBillingResult {
+  const { tou } = NEPRA_DATA.tariffs;
+  const sros = NEPRA_DATA.meta.solarNetBillingSros;
+  const chargeableLoadKw = Math.max(
+    input.sanctionedLoadKw * tou.fixedChargeLoadRatio,
+    input.mdiKw
+  );
+  const fixedChargePaisa = Math.round(chargeableLoadKw * tou.fixedChargePerKwPaisa);
+  const peakImportCostPaisa = Math.round(input.peakImportUnits * tou.peakRatePaisa);
+  const netOffPeakUnits = Math.max(0, input.offPeakImportUnits - input.offPeakExportUnits);
+  const offPeakImportCostPaisa = Math.round(netOffPeakUnits * tou.offPeakRatePaisa);
+  const grandfatheredProtected =
+    input.isExistingGrandfatheredSystem && !input.plannedCapacityModification;
+
+  return {
+    sros,
+    chargeableLoadKw: Number(chargeableLoadKw.toFixed(2)),
+    fixedChargePaisa,
+    peakImportCostPaisa,
+    offPeakImportCostPaisa,
+    netOffPeakUnits,
+    grandfatheredProtected,
+    guidanceEn: [
+      `3-Phase ToU Fixed Charge: ${formatPaisaAsPkr(tou.fixedChargePerKwPaisa)}/kW on max(50% load, MDI) = ${chargeableLoadKw} kW (${formatPaisaAsPkr(fixedChargePaisa)}).`,
+      `Evening Peak import (${formatPaisaAsPkr(tou.peakRatePaisa, true)}/u) cannot be offset 1:1 by daytime Off-Peak export (${formatPaisaAsPkr(tou.offPeakRatePaisa, true)}/u benchmark).`,
+      grandfatheredProtected
+        ? `Grandfathered under ${sros.join(' & ')}: keep existing inverter/sanctioned capacity unchanged to retain legacy terms.`
+        : `Modifying sanctioned/solar capacity forfeits grandfathering under ${sros.join(' & ')}.`
+    ],
+    guidanceUr: [
+      `تھری فیز ToU فکسڈ چارج: ${formatPaisaAsPkr(tou.fixedChargePerKwPaisa)} فی کلو واٹ، max(50% لوڈ، MDI) = ${chargeableLoadKw} kW (${formatPaisaAsPkr(fixedChargePaisa)})۔`,
+      `شام کے پیک اوقات (${formatPaisaAsPkr(tou.peakRatePaisa, true)}/یونٹ) کی برآمد سے براہ راست 1:1 کٹوتی نہیں ہوتی۔`,
+      grandfatheredProtected
+        ? `${sros.join(' اور ')} کے تحت پرانا معاہدہ برقرار رکھنے کے لیے سولر کی گنجائش میں تبدیلی نہ کریں۔`
+        : `سولر کی گنجائش تبدیل کرنے سے پرانے نرخ کا تحفظ ختم ہو جاتا ہے۔`
+    ]
+  };
+}
