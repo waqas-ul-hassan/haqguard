@@ -7,13 +7,15 @@ import {
 } from '@haqguard/core';
 
 export const MAX_BODY_BYTES = 350_000;
+export const GEMINI_TIMEOUT_MS = 25_000;
 const DEFAULT_RATE_LIMIT_MAX = 12;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const ALLOWED_ORIGIN_PATTERNS = [
   /^http:\/\/localhost(?::\d{1,5})?$/,
   /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/,
-  /^https:\/\/(?:[a-z0-9-]+\.)+pages\.dev$/
+  /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*pages\.dev$/
 ];
 
 export interface WorkerEnv {
@@ -31,6 +33,8 @@ export interface WorkerDeps {
   nowMs?: () => number;
   rateLimiter?: Map<string, number[]>;
   inFlightDedupe?: Map<string, Promise<DedupePayload>>;
+  cache?: Cache | null;
+  geminiTimeoutMs?: number;
 }
 
 interface DedupePayload {
@@ -231,42 +235,15 @@ function checkRateLimit(
   return { allowed: true, retryAfterSec: 0 };
 }
 
-async function readImageBytesBounded(
-  request: Request,
+async function readStreamBounded(
+  body: ReadableStream<Uint8Array> | null,
   maxBytes: number
 ): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; error: string }> {
-  const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
-
-  if (contentType.includes('multipart/form-data')) {
-    const rawBuf = await request.arrayBuffer();
-    if (rawBuf.byteLength > maxBytes) {
-      return { ok: false, status: 413, error: `Payload exceeds ${maxBytes} byte limit.` };
-    }
-    const cloneReq = new Request(request.url, {
-      method: 'POST',
-      headers: request.headers,
-      body: rawBuf
-    });
-    const form = await cloneReq.formData();
-    const field = form.get('file') ?? form.get('image');
-    if (!field || typeof field === 'string') {
-      return { ok: false, status: 400, error: 'Missing image file in multipart form.' };
-    }
-    const fileBuf = new Uint8Array(await field.arrayBuffer());
-    if (fileBuf.byteLength === 0) {
-      return { ok: false, status: 400, error: 'Uploaded image file is empty.' };
-    }
-    if (fileBuf.byteLength > maxBytes) {
-      return { ok: false, status: 413, error: `Image exceeds ${maxBytes} byte limit.` };
-    }
-    return { ok: true, bytes: fileBuf };
-  }
-
-  if (!request.body) {
+  if (!body) {
     return { ok: false, status: 400, error: 'Empty request body.' };
   }
 
-  const reader = request.body.getReader();
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
 
@@ -297,6 +274,40 @@ async function readImageBytesBounded(
     offset += chunk.byteLength;
   }
   return { ok: true, bytes: combined };
+}
+
+async function readImageBytesBounded(
+  request: Request,
+  maxBytes: number
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; error: string }> {
+  const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
+  const rawResult = await readStreamBounded(request.body, maxBytes);
+  if (!rawResult.ok) {
+    return rawResult;
+  }
+
+  if (contentType.includes('multipart/form-data')) {
+    const cloneReq = new Request(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: rawResult.bytes as unknown as BodyInit
+    });
+    const form = await cloneReq.formData();
+    const field = form.get('file') ?? form.get('image');
+    if (!field || typeof field === 'string') {
+      return { ok: false, status: 400, error: 'Missing image file in multipart form.' };
+    }
+    const fileBuf = new Uint8Array(await field.arrayBuffer());
+    if (fileBuf.byteLength === 0) {
+      return { ok: false, status: 400, error: 'Uploaded image file is empty.' };
+    }
+    if (fileBuf.byteLength > maxBytes) {
+      return { ok: false, status: 413, error: `Image exceeds ${maxBytes} byte limit.` };
+    }
+    return { ok: true, bytes: fileBuf };
+  }
+
+  return rawResult;
 }
 
 async function verifyTurnstileToken(
@@ -341,6 +352,7 @@ async function callGeminiOnce(params: {
   prompt: string;
   schema: Record<string, unknown>;
   fetchFn: typeof fetch;
+  timeoutMs: number;
 }): Promise<{
   ok: boolean;
   httpStatus: number;
@@ -352,36 +364,54 @@ async function callGeminiOnce(params: {
     params.model
   )}:generateContent`;
 
-  const response = await params.fetchFn(endpoint, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-goog-api-key': params.apiKey
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: params.mimeType,
-                data: params.base64Image
-              }
-            },
-            { text: params.prompt }
-          ]
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+
+  let response: Response;
+  try {
+    response = await params.fetchFn(endpoint, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': params.apiKey
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inline_data: {
+                  mime_type: params.mimeType,
+                  data: params.base64Image
+                }
+              },
+              { text: params.prompt }
+            ]
+          }
+        ],
+        generationConfig: {
+          maxOutputTokens: 2048,
+          thinkingConfig: { thinkingBudget: 0 },
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: params.schema
         }
-      ],
-      generationConfig: {
-        maxOutputTokens: 2048,
-        thinkingConfig: { thinkingBudget: 0 },
-        temperature: 0,
-        responseMimeType: 'application/json',
-        responseSchema: params.schema
-      }
-    })
-  });
+      })
+    });
+  } catch (err) {
+    if (controller.signal.aborted && err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        httpStatus: 504,
+        error: 'Gemini upstream request timed out.'
+      };
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!response.ok) {
     return {
@@ -421,6 +451,7 @@ async function runExtractionWithFallback(params: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   bytes: Uint8Array;
   fetchFn: typeof fetch;
+  timeoutMs: number;
 }): Promise<DedupePayload> {
   const base64Image = Buffer.from(params.bytes).toString('base64');
 
@@ -431,12 +462,13 @@ async function runExtractionWithFallback(params: {
     base64Image,
     prompt: FULL_PROMPT,
     schema: FULL_EXTRACTION_SCHEMA,
-    fetchFn: params.fetchFn
+    fetchFn: params.fetchFn,
+    timeoutMs: params.timeoutMs
   });
 
   if (!firstAttempt.ok) {
     return {
-      status: 502,
+      status: firstAttempt.httpStatus === 504 ? 504 : 502,
       body: {
         ok: false,
         fallbackMode: 'manual',
@@ -448,7 +480,7 @@ async function runExtractionWithFallback(params: {
   let usedCompactFallback = false;
   let validated = firstAttempt.text ? parseAndValidateVisionJson(firstAttempt.text) : null;
 
-  if (firstAttempt.finishReason === 'MAX_TOKENS' || (!validated && firstAttempt.finishReason === 'MAX_TOKENS')) {
+  if (firstAttempt.finishReason === 'MAX_TOKENS') {
     usedCompactFallback = true;
     const compactAttempt = await callGeminiOnce({
       apiKey: params.apiKey,
@@ -457,16 +489,29 @@ async function runExtractionWithFallback(params: {
       base64Image,
       prompt: COMPACT_PROMPT,
       schema: COMPACT_EXTRACTION_SCHEMA,
-      fetchFn: params.fetchFn
+      fetchFn: params.fetchFn,
+      timeoutMs: params.timeoutMs
     });
 
     if (!compactAttempt.ok) {
       return {
-        status: 502,
+        status: compactAttempt.httpStatus === 504 ? 504 : 502,
         body: {
           ok: false,
           fallbackMode: 'manual',
           error: compactAttempt.error ?? 'Gemini compact fallback failed.'
+        }
+      };
+    }
+
+    if (compactAttempt.finishReason === 'MAX_TOKENS') {
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          code: 'UPSTREAM_TRUNCATED',
+          fallbackMode: 'manual',
+          error: 'UPSTREAM_TRUNCATED: Gemini compact retry exceeded output token budget; switch to Zero-AI manual mode.'
         }
       };
     }
@@ -498,6 +543,21 @@ async function runExtractionWithFallback(params: {
   };
 }
 
+function getDefaultCache(deps: WorkerDeps): Cache | null {
+  if (deps.cache !== undefined) {
+    return deps.cache;
+  }
+  const maybeCaches = (globalThis as { caches?: { default?: Cache } }).caches;
+  return maybeCaches?.default ?? null;
+}
+
+function buildIdempotencyCacheRequest(requestUrl: string, dedupeKey: string): Request {
+  const cacheUrl = new URL(requestUrl);
+  cacheUrl.pathname = `/__idempotency/${encodeURIComponent(dedupeKey)}`;
+  cacheUrl.search = '';
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
 export async function handleWorkerRequest(
   request: Request,
   env: WorkerEnv = {},
@@ -508,6 +568,8 @@ export async function handleWorkerRequest(
   const nowMs = deps.nowMs ?? (() => Date.now());
   const rateLimiter = deps.rateLimiter ?? globalRateLimiter;
   const inFlightDedupe = deps.inFlightDedupe ?? globalInFlightDedupe;
+  const cache = getDefaultCache(deps);
+  const timeoutMs = deps.geminiTimeoutMs ?? GEMINI_TIMEOUT_MS;
 
   try {
     if (origin && !isOriginAllowed(origin, env)) {
@@ -629,25 +691,84 @@ export async function handleWorkerRequest(
       }
 
       const model = env.GEMINI_MODEL ?? 'gemini-3.1-flash-lite';
-      const idempotencyKey = request.headers.get('x-idempotency-key')?.trim();
+      const rawIdempotencyKey = request.headers.get('x-idempotency-key');
 
-      if (idempotencyKey) {
+      if (rawIdempotencyKey !== null) {
+        const idempotencyKey = rawIdempotencyKey.trim();
+        if (!IDEMPOTENCY_KEY_REGEX.test(idempotencyKey)) {
+          return jsonResponse(
+            {
+              ok: false,
+              fallbackMode: 'manual',
+              error: 'Invalid X-Idempotency-Key header format.'
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
         const dedupeKey = `${clientIp}:${idempotencyKey}`;
-        let pending = inFlightDedupe.get(dedupeKey);
-        if (!pending) {
-          pending = runExtractionWithFallback({
-            apiKey,
-            model,
-            mimeType,
-            bytes: bodyResult.bytes,
-            fetchFn
-          }).finally(() => {
+        const cacheRequest = buildIdempotencyCacheRequest(request.url, dedupeKey);
+
+        if (cache) {
+          try {
+            const cached = await cache.match(cacheRequest);
+            if (cached) {
+              const cachedBody = (await cached.json()) as Record<string, unknown>;
+              return jsonResponse(cachedBody, cached.status, origin, env, {
+                'x-idempotency-status': 'HIT'
+              });
+            }
+          } catch {
+            // Ignore cache read failures and fall through to live execution
+          }
+        }
+
+        const existingPending = inFlightDedupe.get(dedupeKey);
+        if (existingPending) {
+          const payload = await existingPending;
+          return jsonResponse(payload.body, payload.status, origin, env, {
+            'x-idempotency-status': 'COALESCED'
+          });
+        }
+
+        const pending = runExtractionWithFallback({
+          apiKey,
+          model,
+          mimeType,
+          bytes: bodyResult.bytes,
+          fetchFn,
+          timeoutMs
+        })
+          .then(async (payload) => {
+            if (cache && payload.status >= 200 && payload.status < 300) {
+              try {
+                await cache.put(
+                  cacheRequest,
+                  new Response(JSON.stringify(payload.body), {
+                    status: payload.status,
+                    headers: {
+                      'content-type': 'application/json; charset=utf-8',
+                      'cache-control': 'public, max-age=300'
+                    }
+                  })
+                );
+              } catch {
+                // Ignore cache write failures
+              }
+            }
+            return payload;
+          })
+          .finally(() => {
             inFlightDedupe.delete(dedupeKey);
           });
-          inFlightDedupe.set(dedupeKey, pending);
-        }
+
+        inFlightDedupe.set(dedupeKey, pending);
         const payload = await pending;
-        return jsonResponse(payload.body, payload.status, origin, env);
+        return jsonResponse(payload.body, payload.status, origin, env, {
+          'x-idempotency-status': 'MISS'
+        });
       }
 
       const payload = await runExtractionWithFallback({
@@ -655,7 +776,8 @@ export async function handleWorkerRequest(
         model,
         mimeType,
         bytes: bodyResult.bytes,
-        fetchFn
+        fetchFn,
+        timeoutMs
       });
       return jsonResponse(payload.body, payload.status, origin, env);
     }

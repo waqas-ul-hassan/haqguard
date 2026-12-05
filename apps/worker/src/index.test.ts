@@ -1,11 +1,39 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
+  GEMINI_TIMEOUT_MS,
   MAX_BODY_BYTES,
   detectImageMimeFromMagicBytes,
   handleWorkerRequest,
   isOriginAllowed,
   type WorkerEnv
 } from './index.js';
+
+function createMockCache(): {
+  cache: Cache;
+  store: Map<string, Response>;
+} {
+  const store = new Map<string, Response>();
+  const cache = {
+    async match(req: RequestInfo | URL): Promise<Response | undefined> {
+      const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+      const hit = store.get(key);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req: RequestInfo | URL, res: Response): Promise<void> {
+      const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+      store.set(key, res.clone());
+    },
+    async delete(req: RequestInfo | URL): Promise<boolean> {
+      const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+      return store.delete(key);
+    }
+  } as unknown as Cache;
+  return { cache, store };
+}
+
+afterEach(() => {
+  delete (globalThis as { caches?: unknown }).caches;
+});
 
 function makeJpegBytes(size = 64): Uint8Array {
   const bytes = new Uint8Array(size);
@@ -364,5 +392,253 @@ describe('@haqguard/worker Phase 3 vision proxy contract', () => {
       { fetchFn: turnstileFailFetch, rateLimiter: new Map(), inFlightDedupe: new Map() }
     );
     expect(tsFail.status).toBe(403);
+  });
+
+  it('rejects 0-byte bodies with 400 and chunked streams exceeding MAX_BODY_BYTES with 413', async () => {
+    const emptyRaw = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: { origin: 'https://haqguard.pages.dev', 'content-type': 'image/jpeg' },
+        body: new Uint8Array(0) as unknown as BodyInit
+      }),
+      { GEMINI_API_KEY: 'srv-key' },
+      { rateLimiter: new Map() }
+    );
+    expect(emptyRaw.status).toBe(400);
+    expect(emptyRaw.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
+    expect(emptyRaw.headers.get('vary')).toBe('Origin');
+
+    const emptyMultipart = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: {
+          origin: 'https://haqguard.pages.dev',
+          'content-type': 'multipart/form-data; boundary=----boundary'
+        },
+        body: new Uint8Array(0) as unknown as BodyInit
+      }),
+      { GEMINI_API_KEY: 'srv-key' },
+      { rateLimiter: new Map() }
+    );
+    expect(emptyMultipart.status).toBe(400);
+
+    // Chunked stream without Content-Length exceeding MAX_BODY_BYTES
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(makePngBytes(200_000));
+        controller.enqueue(new Uint8Array(160_000));
+        controller.close();
+      }
+    });
+    const chunkedRes = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: { origin: 'https://haqguard.pages.dev', 'content-type': 'image/png' },
+        body: chunkedStream,
+        duplex: 'half'
+      } as RequestInit),
+      { GEMINI_API_KEY: 'srv-key' },
+      { rateLimiter: new Map() }
+    );
+    expect(chunkedRes.status).toBe(413);
+    expect(chunkedRes.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
+    expect(chunkedRes.headers.get('vary')).toBe('Origin');
+  });
+
+  it('enforces anchored pages.dev label regex, OPTIONS preflight, and zero secret/stack leaks on 500', async () => {
+    const env: WorkerEnv = {};
+    expect(isOriginAllowed('https://pages.dev', env)).toBe(true);
+    expect(isOriginAllowed('https://-bad.pages.dev', env)).toBe(false);
+    expect(isOriginAllowed('https://bad-.pages.dev', env)).toBe(false);
+    expect(isOriginAllowed('https://a.b.pages.dev', env)).toBe(true);
+
+    const optRes = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://preview.haqguard.pages.dev' }
+      }),
+      env
+    );
+    expect(optRes.status).toBe(204);
+    expect(optRes.headers.get('access-control-allow-origin')).toBe(
+      'https://preview.haqguard.pages.dev'
+    );
+    expect(optRes.headers.get('vary')).toBe('Origin');
+
+    const secret = 'super-secret-gemini-key-999';
+    const leakFetch: typeof fetch = async () => {
+      throw new Error(`boom with ${secret} at stackFrame()`);
+    };
+    const res500 = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: { origin: 'https://haqguard.pages.dev' },
+        body: makeJpegBytes() as unknown as BodyInit
+      }),
+      { GEMINI_API_KEY: secret },
+      { fetchFn: leakFetch, rateLimiter: new Map(), inFlightDedupe: new Map() }
+    );
+    expect(res500.status).toBe(500);
+    expect(res500.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
+    expect(res500.headers.get('vary')).toBe('Origin');
+    const text500 = await res500.text();
+    expect(text500).not.toContain(secret);
+    expect(text500).not.toContain('stackFrame');
+  });
+
+  it('validates X-Idempotency-Key and runs 2-layer dedupe (caches.default max-age=300 2xx HIT + Map COALESCED/MISS + finally cleanup)', async () => {
+    const { cache, store } = createMockCache();
+    (globalThis as { caches?: { default: Cache } }).caches = { default: cache };
+
+    // Invalid X-Idempotency-Key -> 400
+    const badKey = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: {
+          origin: 'https://haqguard.pages.dev',
+          'x-idempotency-key': 'bad key with spaces'
+        },
+        body: makeJpegBytes() as unknown as BodyInit
+      }),
+      { GEMINI_API_KEY: 'srv-key' },
+      { rateLimiter: new Map() }
+    );
+    expect(badKey.status).toBe(400);
+
+    let upstreamCalls = 0;
+    const okFetch: typeof fetch = async () => {
+      upstreamCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: { parts: [{ text: JSON.stringify({ utility: 'LESCO', billedUnits: 180 }) }] }
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    };
+
+    const dedupe = new Map();
+    const rate = new Map();
+    const makeReq = (key: string) =>
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: {
+          origin: 'https://haqguard.pages.dev',
+          'cf-connecting-ip': '198.51.100.10',
+          'x-idempotency-key': key
+        },
+        body: makeJpegBytes() as unknown as BodyInit
+      });
+
+    // Concurrent in-flight coalescing: MISS + COALESCED
+    const [r1, r2] = await Promise.all([
+      handleWorkerRequest(makeReq('key-001'), { GEMINI_API_KEY: 'srv-key' }, { fetchFn: okFetch, rateLimiter: rate, inFlightDedupe: dedupe }),
+      handleWorkerRequest(makeReq('key-001'), { GEMINI_API_KEY: 'srv-key' }, { fetchFn: okFetch, rateLimiter: rate, inFlightDedupe: dedupe })
+    ]);
+    expect(upstreamCalls).toBe(1);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect([r1.headers.get('x-idempotency-status'), r2.headers.get('x-idempotency-status')].sort()).toEqual([
+      'COALESCED',
+      'MISS'
+    ]);
+    expect(dedupe.size).toBe(0);
+
+    // Cached entry has max-age=300
+    const cachedEntry = Array.from(store.values())[0];
+    expect(cachedEntry?.headers.get('cache-control')).toBe('public, max-age=300');
+
+    // Subsequent request hits caches.default without calling fetch
+    const r3 = await handleWorkerRequest(
+      makeReq('key-001'),
+      { GEMINI_API_KEY: 'srv-key' },
+      { fetchFn: okFetch, rateLimiter: rate, inFlightDedupe: dedupe }
+    );
+    expect(r3.status).toBe(200);
+    expect(r3.headers.get('x-idempotency-status')).toBe('HIT');
+    expect(upstreamCalls).toBe(1);
+
+    // Non-2xx response is NOT cached in caches.default
+    const failFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ error: 'down' }), { status: 503 });
+    const rFail = await handleWorkerRequest(
+      makeReq('key-502'),
+      { GEMINI_API_KEY: 'srv-key' },
+      { fetchFn: failFetch, rateLimiter: rate, inFlightDedupe: dedupe }
+    );
+    expect(rFail.status).toBe(502);
+    expect(store.size).toBe(1);
+    expect(dedupe.size).toBe(0);
+
+    // finally cleans up even when upstream throws
+    const throwFetch: typeof fetch = async () => {
+      throw new Error('boom');
+    };
+    const rThrow = await handleWorkerRequest(
+      makeReq('key-err'),
+      { GEMINI_API_KEY: 'srv-key' },
+      { fetchFn: throwFetch, rateLimiter: rate, inFlightDedupe: dedupe }
+    );
+    expect(rThrow.status).toBe(500);
+    expect(dedupe.size).toBe(0);
+  });
+
+  it('returns 502 UPSTREAM_TRUNCATED after max 2 calls on repeated MAX_TOKENS and enforces 25s timeout', async () => {
+    expect(GEMINI_TIMEOUT_MS).toBe(25_000);
+
+    let calls = 0;
+    const alwaysTruncatedFetch: typeof fetch = async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"utility":"LESCO"' }] } }]
+        }),
+        { status: 200 }
+      );
+    };
+
+    const truncatedRes = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: { origin: 'https://haqguard.pages.dev' },
+        body: makeJpegBytes() as unknown as BodyInit
+      }),
+      { GEMINI_API_KEY: 'srv-key' },
+      { fetchFn: alwaysTruncatedFetch, rateLimiter: new Map(), inFlightDedupe: new Map() }
+    );
+    expect(calls).toBe(2);
+    expect(truncatedRes.status).toBe(502);
+    const truncatedBody = (await truncatedRes.json()) as { ok: boolean; code: string; fallbackMode: string };
+    expect(truncatedBody.ok).toBe(false);
+    expect(truncatedBody.code).toBe('UPSTREAM_TRUNCATED');
+    expect(truncatedBody.fallbackMode).toBe('manual');
+
+    // Timeout test using AbortSignal
+    const hangingFetch: typeof fetch = async (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+
+    const timeoutRes = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: { origin: 'https://haqguard.pages.dev' },
+        body: makeJpegBytes() as unknown as BodyInit
+      }),
+      { GEMINI_API_KEY: 'srv-key' },
+      { fetchFn: hangingFetch, rateLimiter: new Map(), inFlightDedupe: new Map(), geminiTimeoutMs: 15 }
+    );
+    expect(timeoutRes.status).toBe(504);
+    expect(timeoutRes.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
+    expect(timeoutRes.headers.get('vary')).toBe('Origin');
   });
 });

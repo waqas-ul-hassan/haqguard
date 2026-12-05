@@ -669,3 +669,327 @@ export function evaluateSolarNetBilling(
     ]
   };
 }
+
+export interface SolarRegimeComparisonInput {
+  sanctionedLoadKw: number;
+  proposedSolarKw?: number;
+  mdiKw: number;
+  peakImportUnits: number;
+  offPeakImportUnits: number;
+  offPeakExportUnits: number;
+  naeppBuybackRatePkrPerUnit?: number;
+  installedBeforeFeb9_2026?: boolean;
+  plannedCapacityModification?: boolean;
+}
+
+export interface SolarRegimeComparisonResult {
+  chargeableLoadKw: number;
+  fixedChargePaisa: number;
+  exceedsSanctionedLoadCap: boolean;
+  netBilling2026: {
+    sro: 'S.R.O. 251(I)/2026';
+    contractTermYears: 5;
+    naeppBuybackRatePaisa: number;
+    grossImportPaisa: number;
+    exportCreditPaisa: number;
+    netPayablePaisa: number;
+    exportCarryoverCreditPaisa: number;
+  };
+  legacyNetMetering: {
+    sros: readonly string[];
+    contractTermYears: 7;
+    grandfatheredPreFeb9_2026: boolean;
+    reg21ExpansionTrapTriggered: boolean;
+    grandfatheredProtected: boolean;
+    netOffPeakUnits: number;
+    peakImportCostPaisa: number;
+    offPeakImportCostPaisa: number;
+    surplusExportCreditPaisa: number;
+    netPayablePaisa: number;
+  };
+  monthlyDifferencePaisa: number;
+  annualDifferencePaisa: number;
+  warningsEn: string[];
+  warningsUr: string[];
+}
+
+export function compareSolarRegimes(
+  input: SolarRegimeComparisonInput
+): SolarRegimeComparisonResult {
+  const { tou } = NEPRA_DATA.tariffs;
+  const sanctionedLoadKw = Math.max(0.1, input.sanctionedLoadKw);
+  const proposedSolarKw = Math.max(0, input.proposedSolarKw ?? sanctionedLoadKw);
+  const exceedsSanctionedLoadCap = proposedSolarKw > sanctionedLoadKw;
+
+  const chargeableLoadKw = Number(
+    Math.max(sanctionedLoadKw * tou.fixedChargeLoadRatio, Math.max(0, input.mdiKw)).toFixed(2)
+  );
+  const fixedChargePaisa = Math.round(chargeableLoadKw * tou.fixedChargePerKwPaisa);
+
+  const naeppPkr =
+    input.naeppBuybackRatePkrPerUnit !== undefined &&
+    Number.isFinite(input.naeppBuybackRatePkrPerUnit)
+      ? Math.max(0, input.naeppBuybackRatePkrPerUnit)
+      : 8.13;
+  const naeppBuybackRatePaisa = Math.round(naeppPkr * 100);
+
+  const peakUnits = Math.max(0, input.peakImportUnits);
+  const offPeakIn = Math.max(0, input.offPeakImportUnits);
+  const offPeakOut = Math.max(0, input.offPeakExportUnits);
+
+  const peakImportCostPaisa = Math.round(peakUnits * tou.peakRatePaisa);
+  const grossOffPeakImportPaisa = Math.round(offPeakIn * tou.offPeakRatePaisa);
+  const grossImportPaisa = peakImportCostPaisa + grossOffPeakImportPaisa;
+  const exportCreditPaisa = Math.round(offPeakOut * naeppBuybackRatePaisa);
+
+  const netBillingTotalBeforeCredit = fixedChargePaisa + grossImportPaisa;
+  const netBillingPayablePaisa = Math.max(0, netBillingTotalBeforeCredit - exportCreditPaisa);
+  const exportCarryoverCreditPaisa = Math.max(0, exportCreditPaisa - netBillingTotalBeforeCredit);
+
+  const grandfatheredPreFeb9_2026 = Boolean(input.installedBeforeFeb9_2026);
+  const reg21ExpansionTrapTriggered = Boolean(
+    grandfatheredPreFeb9_2026 && input.plannedCapacityModification
+  );
+  const grandfatheredProtected = grandfatheredPreFeb9_2026 && !reg21ExpansionTrapTriggered;
+
+  const netOffPeakUnits = Math.max(0, offPeakIn - offPeakOut);
+  const surplusOffPeakExportUnits = Math.max(0, offPeakOut - offPeakIn);
+  const offPeakImportCostPaisa = Math.round(netOffPeakUnits * tou.offPeakRatePaisa);
+  const surplusExportCreditPaisa = Math.round(surplusOffPeakExportUnits * naeppBuybackRatePaisa);
+  const legacyPayablePaisa = Math.max(
+    0,
+    fixedChargePaisa + peakImportCostPaisa + offPeakImportCostPaisa - surplusExportCreditPaisa
+  );
+
+  const monthlyDifferencePaisa = netBillingPayablePaisa - legacyPayablePaisa;
+  const annualDifferencePaisa = monthlyDifferencePaisa * 12;
+
+  const warningsEn: string[] = [];
+  const warningsUr: string[] = [];
+
+  if (exceedsSanctionedLoadCap) {
+    warningsEn.push(
+      `100% Sanctioned-Load Cap exceeded: proposed ${proposedSolarKw} kW solar exceeds ${sanctionedLoadKw} kW sanctioned load under S.R.O. 251(I)/2026.`
+    );
+    warningsUr.push(
+      `منظور شدہ لوڈ کی 100% حد سے تجاوز: ${proposedSolarKw} کلو واٹ سولر آپ کے ${sanctionedLoadKw} کلو واٹ منظور شدہ لوڈ سے زیادہ ہے۔`
+    );
+  }
+
+  if (reg21ExpansionTrapTriggered) {
+    warningsEn.push(
+      'Reg. 21(2) Expansion-Void Trap: modifying capacity voids pre-9 Feb 2026 S.R.O. 892/2015 + S.R.O. 547(I)/2026 grandfathering and drops 7-yr term to 5-yr Net-Billing.'
+    );
+    warningsUr.push(
+      'ریگولیشن 21(2) توسیع کا جال: سولر گنجائش بڑھانے سے 9 فروری 2026 سے پہلے کا 7 سالہ پرانا تحفظ ختم ہو کر 5 سالہ نیٹ بلنگ لاگو ہو جائے گی۔'
+    );
+  }
+
+  return {
+    chargeableLoadKw,
+    fixedChargePaisa,
+    exceedsSanctionedLoadCap,
+    netBilling2026: {
+      sro: 'S.R.O. 251(I)/2026',
+      contractTermYears: 5,
+      naeppBuybackRatePaisa,
+      grossImportPaisa,
+      exportCreditPaisa,
+      netPayablePaisa: netBillingPayablePaisa,
+      exportCarryoverCreditPaisa
+    },
+    legacyNetMetering: {
+      sros: Object.freeze(['S.R.O. 892/2015', 'S.R.O. 547(I)/2026']),
+      contractTermYears: 7,
+      grandfatheredPreFeb9_2026,
+      reg21ExpansionTrapTriggered,
+      grandfatheredProtected,
+      netOffPeakUnits,
+      peakImportCostPaisa,
+      offPeakImportCostPaisa,
+      surplusExportCreditPaisa,
+      netPayablePaisa: legacyPayablePaisa
+    },
+    monthlyDifferencePaisa,
+    annualDifferencePaisa,
+    warningsEn,
+    warningsUr
+  };
+}
+
+export const PHYSICAL_BILL_QR_ALLOWLIST = Object.freeze(['css.pitc.com.pk'] as const);
+
+export interface QrScamPreset {
+  readonly id: string;
+  readonly labelEn: string;
+  readonly labelUr: string;
+  readonly payload: string;
+  readonly expectedVerdict: ScamCheckResult['verdict'];
+}
+
+export const QR_SCAM_PRESETS: readonly QrScamPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'official_css_pitc_qr',
+    labelEn: 'Official Physical Bill QR (css.pitc.com.pk)',
+    labelUr: 'اصل بجلی بل کیو آر کوڈ (css.pitc.com.pk)',
+    payload: 'https://css.pitc.com.pk/bill?ref=14112233445566',
+    expectedVerdict: 'SAFE_OFFICIAL'
+  }),
+  Object.freeze({
+    id: 'shortener_cnic_otp_phish',
+    labelEn: 'Fake Subsidy SMS (bit.ly + CNIC/OTP)',
+    labelUr: 'جعلی سبسڈی پیغام (مختصر لنک + شناختی کارڈ/او ٹی پی)',
+    payload: 'Free Bijli Relief: bit.ly/pitc-relief Enter CNIC 35202-1234567-1 and OTP code',
+    expectedVerdict: 'SUSPICIOUS_SCAM'
+  }),
+  Object.freeze({
+    id: 'fake_jazzcash_disconnection',
+    labelEn: 'Fake Disconnection Wallet Demand',
+    labelUr: 'جعلی بجلی بندش اور جاز کیش رقم کا مطالبہ',
+    payload: 'Urgent RCO fee: http://pitc-bill-verify.xyz/pay send Rs 2,500 to JazzCash 0300-1234567',
+    expectedVerdict: 'SUSPICIOUS_SCAM'
+  })
+]);
+
+export interface Csm682InstallmentPreset {
+  readonly id: string;
+  readonly labelEn: string;
+  readonly labelUr: string;
+  readonly input: InstallmentAuditInput;
+}
+
+export const CSM_682_INSTALLMENT_PRESETS: readonly Csm682InstallmentPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'first_installment_timely_zero_markup',
+    labelEn: '1st Installment On-Time (0% Statutory Markup)',
+    labelUr: 'پہلی قسط وقت پر (0% قانونی مارک اپ)',
+    input: Object.freeze({
+      principalPaisa: 3_000_000,
+      totalInstallments: 3,
+      installmentNumber: 1,
+      daysElapsedInInstallment: 30,
+      chargedMarkupPaisa: 0,
+      paidOnTime: true,
+      computerizedRevisedBillIssued: true
+    })
+  }),
+  Object.freeze({
+    id: 'first_installment_illegal_14pct',
+    labelEn: '1st Installment Clerk Overcharge (14% Charged)',
+    labelUr: 'پہلی قسط پر کلرک کی غیر قانونی 14% وصولی',
+    input: Object.freeze({
+      principalPaisa: 3_000_000,
+      totalInstallments: 3,
+      installmentNumber: 1,
+      daysElapsedInInstallment: 30,
+      chargedMarkupPaisa: 420_000,
+      paidOnTime: true,
+      computerizedRevisedBillIssued: false
+    })
+  }),
+  Object.freeze({
+    id: 'second_installment_pro_rata_30d',
+    labelEn: '2nd Installment 30-Day Pro-Rata (14% p.a.)',
+    labelUr: 'دوسری قسط 30 دن متناسب حساب (14% سالانہ)',
+    input: Object.freeze({
+      principalPaisa: 3_000_000,
+      totalInstallments: 3,
+      installmentNumber: 2,
+      daysElapsedInInstallment: 30,
+      chargedMarkupPaisa: 34_521,
+      paidOnTime: true,
+      computerizedRevisedBillIssued: true
+    })
+  }),
+  Object.freeze({
+    id: 'second_installment_flat_14pct_trap',
+    labelEn: '2nd Installment Flat 14% Trap vs Pro-Rata',
+    labelUr: 'دوسری قسط پر مکمل سالانہ 14% وصولی کا جال',
+    input: Object.freeze({
+      principalPaisa: 3_000_000,
+      totalInstallments: 3,
+      installmentNumber: 2,
+      daysElapsedInInstallment: 30,
+      chargedMarkupPaisa: 420_000,
+      paidOnTime: true,
+      computerizedRevisedBillIssued: false
+    })
+  })
+]);
+
+export interface Csm853RcoPreset {
+  readonly id: string;
+  readonly labelEn: string;
+  readonly labelUr: string;
+  readonly expectedStatutoryFeePaisa: number;
+  readonly input: RcoFeeAuditInput;
+}
+
+export const CSM_853_RCO_PRESETS: readonly Csm853RcoPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'tier_1_up_to_5k',
+    labelEn: 'Tier 1: Arrears <= Rs 5,000 (Fee Rs 500)',
+    labelUr: 'درجہ 1: بقایا 5,000 روپے تک (فیس 500 روپے)',
+    expectedStatutoryFeePaisa: 50_000,
+    input: Object.freeze({
+      arrearAmountPaisa: 400_000,
+      meterRemovedWithEro: true,
+      chargedRcoFeePaisa: 50_000
+    })
+  }),
+  Object.freeze({
+    id: 'tier_2_up_to_20k',
+    labelEn: 'Tier 2: Arrears <= Rs 20,000 (Fee Rs 800)',
+    labelUr: 'درجہ 2: بقایا 20,000 روپے تک (فیس 800 روپے)',
+    expectedStatutoryFeePaisa: 80_000,
+    input: Object.freeze({
+      arrearAmountPaisa: 1_500_000,
+      meterRemovedWithEro: true,
+      chargedRcoFeePaisa: 80_000
+    })
+  }),
+  Object.freeze({
+    id: 'tier_3_up_to_100k',
+    labelEn: 'Tier 3: Arrears <= Rs 100,000 (Fee Rs 2,000)',
+    labelUr: 'درجہ 3: بقایا 100,000 روپے تک (فیس 2,000 روپے)',
+    expectedStatutoryFeePaisa: 200_000,
+    input: Object.freeze({
+      arrearAmountPaisa: 5_000_000,
+      meterRemovedWithEro: true,
+      chargedRcoFeePaisa: 200_000
+    })
+  }),
+  Object.freeze({
+    id: 'tier_4_up_to_1m',
+    labelEn: 'Tier 4: Arrears <= Rs 1,000,000 (Fee Rs 4,000)',
+    labelUr: 'درجہ 4: بقایا 10 لاکھ روپے تک (فیس 4,000 روپے)',
+    expectedStatutoryFeePaisa: 400_000,
+    input: Object.freeze({
+      arrearAmountPaisa: 25_000_000,
+      meterRemovedWithEro: true,
+      chargedRcoFeePaisa: 400_000
+    })
+  }),
+  Object.freeze({
+    id: 'tier_5_above_1m',
+    labelEn: 'Tier 5: Arrears > Rs 1,000,000 (Fee Rs 10,000)',
+    labelUr: 'درجہ 5: بقایا 10 لاکھ روپے سے زائد (فیس 10,000 روپے)',
+    expectedStatutoryFeePaisa: 1_000_000,
+    input: Object.freeze({
+      arrearAmountPaisa: 150_000_000,
+      meterRemovedWithEro: true,
+      chargedRcoFeePaisa: 1_000_000
+    })
+  }),
+  Object.freeze({
+    id: 'no_ero_zero_fee',
+    labelEn: 'No Physical Removal / No ERO (Fee Rs 0)',
+    labelUr: 'ای آر او کے بغیر میٹر نہ اترنے پر فیس صفر (Rs 0)',
+    expectedStatutoryFeePaisa: 0,
+    input: Object.freeze({
+      arrearAmountPaisa: 1_500_000,
+      meterRemovedWithEro: false,
+      chargedRcoFeePaisa: 200_000
+    })
+  })
+]);

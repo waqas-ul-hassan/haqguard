@@ -2,7 +2,7 @@
 
 **Offline-first, bilingual (English + Urdu RTL) NEPRA electricity bill auditor, weather-adjusted unit-cliff shield, and citizen escalation toolkit built for SOFTCOM'27 (ACM GIKI).**
 
-**Live PWA:** [https://haqguard.pages.dev](https://haqguard.pages.dev) • **Technical Architecture:** [docs/TECHNICAL_ARCHITECTURE.md](docs/TECHNICAL_ARCHITECTURE.md)
+**Live PWA:** [https://haqguard.pages.dev](https://haqguard.pages.dev) • **Technical Architecture:** [docs/TECHNICAL_ARCHITECTURE.md](docs/TECHNICAL_ARCHITECTURE.md) • **QA Master Report:** [docs/QA_MASTER_REPORT.md](docs/QA_MASTER_REPORT.md)
 
 > **Non-Affiliation & PECA 2016 Disclaimer:** HaqGuard is an independent citizen utility-literacy and billing-verification tool. It is **not** affiliated with, endorsed by, or connected to WAPDA, NEPRA, PITC, or any Pakistani DISCO (`IESCO`, `LESCO`, `PESCO`, `HAZECO`, `GEPCO`, `FESCO`, `MEPCO`, `HESCO`, `SEPCO`, `QESCO`, `TESCO`, `KE`, `AJKED`, or `WPD_GB`). HaqGuard never scrapes `bill.pitc.com.pk`, never auto-submits complaints, never collects or stores CNICs or OTPs, and never displays utility logos.
 
@@ -30,7 +30,7 @@ flowchart LR
 | Package | Purpose | Key Files |
 |---|---|---|
 | `packages/core` | Pure TypeScript engine (zero `window`, `document`, `fs`, `path`), integer-paisa NEPRA math, 9 CSM Nov 2025 auditors, CDD predictor, Event/2nd-Meter ROI, Urdu parser, FNV-1a seal, EN/UR i18n | [nepra-sro279-2026.json](packages/core/data/nepra-sro279-2026.json), [tariff.ts](packages/core/src/tariff.ts), [csm.ts](packages/core/src/csm.ts), [cdd.ts](packages/core/src/cdd.ts), [firewall.ts](packages/core/src/firewall.ts), [agent.ts](packages/core/src/agent.ts) |
-| `apps/web` | Offline-first PWA UI, Canvas SHA-256 meter stamper, native `<dialog>` approval gate, Dexie.js vault, bilingual A4 print packet, Regulatory Tools, 60s Judge Tour | [App.tsx](apps/web/src/App.tsx), [BillAuditorView.tsx](apps/web/src/components/BillAuditorView.tsx), [CddShieldView.tsx](apps/web/src/components/CddShieldView.tsx), [VaultAndPacketView.tsx](apps/web/src/components/VaultAndPacketView.tsx) |
+| `apps/web` | Offline-first PWA UI, Hero & 3-Step Guided Rail, Device Preview Shell (`?preview=1`), Canvas SHA-256 meter stamper, native `<dialog>` approval gate, Dexie.js vault, bilingual A4 print packet, Regulatory Tools, 60s Judge Tour & PECA/NEPRA Scorecard | [App.tsx](apps/web/src/App.tsx), [BillAuditorView.tsx](apps/web/src/components/BillAuditorView.tsx), [CddShieldView.tsx](apps/web/src/components/CddShieldView.tsx), [VaultAndPacketView.tsx](apps/web/src/components/VaultAndPacketView.tsx), [JudgeTourBanner.tsx](apps/web/src/components/JudgeTourBanner.tsx) |
 | `apps/worker` | Optional Gemini Vision proxy (`Content-Length <= 350_000`, JPEG/PNG/WebP magic-byte check, `Buffer.from`, rate limit, Turnstile, `X-Idempotency-Key` dedupe, anchored CORS) | [index.ts](apps/worker/src/index.ts), [wrangler.toml](apps/worker/wrangler.toml) |
 | `scripts` | Cross-platform RTL physical-class ban, pure-core boundary check, and PWA build artifact verification | [verify-rtl.mjs](scripts/verify-rtl.mjs) |
 
@@ -59,7 +59,7 @@ pnpm verify:all
 `pnpm verify:all` executes all 5 checks in sequence:
 1. `pnpm -r exec tsc --noEmit`
 2. `node scripts/verify-rtl.mjs --rtl` (bans physical directional CSS in `apps/web/src` and verifies pure-core isolation in `packages/core/src`)
-3. `pnpm -r test -- --run` (passes 34 tests across `core`, `web`, and `worker` with 0 skipped)
+3. `pnpm -r test -- --run` (passes 116 tests across 23 files in `core`, `web`, and `worker` with 0 skipped)
 4. `pnpm --filter web build && node scripts/verify-rtl.mjs --pwa` (verifies `apps/web/dist/manifest.webmanifest` and `apps/web/dist/sw.js`)
 5. `pnpm --filter worker exec wrangler deploy --dry-run --outdir dist-check`
 
