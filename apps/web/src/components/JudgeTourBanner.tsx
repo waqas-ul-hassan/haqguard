@@ -93,8 +93,9 @@ export function JudgeTourBanner({
 
         <button
           type="button"
+          data-testid="tour-close-btn"
           onClick={onClose}
-          className="hg-surface inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold"
+          className="hg-surface inline-flex min-h-[44px] items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{isUrdu ? 'بند کریں' : 'Exit Tour'}</span>
@@ -116,8 +117,9 @@ export function JudgeTourBanner({
             <button
               key={s.id}
               type="button"
+              data-testid={`tour-step-${s.id + 1}`}
               onClick={() => onSelectStep(s.id)}
-              className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+              className={`min-h-[44px] min-w-[44px] rounded-lg border px-2.5 py-1 text-xs font-bold ${
                 s.id === stepIndex ? 'hg-accent' : 'hg-surface'
               }`}
             >
@@ -129,28 +131,31 @@ export function JudgeTourBanner({
         <div className="flex gap-2">
           <button
             type="button"
+            data-testid="tour-prev-btn"
             disabled={stepIndex === 0}
             onClick={() => onSelectStep(stepIndex - 1)}
-            className="hg-surface inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-bold disabled:opacity-40"
+            className="hg-surface inline-flex min-h-[44px] items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-40"
           >
-            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <ChevronLeft className="h-3.5 w-3.5 rtl:scale-x-[-1]" aria-hidden="true" />
             <span>{isUrdu ? 'پچھلا' : 'Back'}</span>
           </button>
 
           {stepIndex < JUDGE_TOUR_STEPS.length - 1 ? (
             <button
               type="button"
+              data-testid="tour-next-btn"
               onClick={() => onSelectStep(stepIndex + 1)}
-              className="hg-accent inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-bold"
+              className="hg-accent inline-flex min-h-[44px] items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold"
             >
               <span>{isUrdu ? 'اگلا مرحلہ' : 'Next'}</span>
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <ChevronRight className="h-3.5 w-3.5 rtl:scale-x-[-1]" aria-hidden="true" />
             </button>
           ) : (
             <button
               type="button"
+              data-testid="tour-finish-btn"
               onClick={onClose}
-              className="hg-accent rounded-lg px-3 py-1 text-xs font-bold"
+              className="hg-accent min-h-[44px] rounded-lg px-3 py-1.5 text-xs font-bold"
             >
               {isUrdu ? 'ٹور مکمل' : 'Finish Tour'}
             </button>

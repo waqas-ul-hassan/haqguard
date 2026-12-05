@@ -29,7 +29,7 @@ export const I18N_DICTIONARY = {
     humanGateConfirm: 'I Confirm & Unlock Packet',
     humanGateCancel: 'Cancel',
     sdoPacketTitle: 'Official Billing Correction Application (Copy 1 & Copy 2 Diary Stamp)',
-    sdoDiaryBoxTitle: 'Copy 2 — SDO Office Receipt / Diary Stamp & Date',
+    sdoDiaryBoxTitle: 'Copy 2 — SDO Diary No. & Receiving Stamp / ڈائری نمبر اور وصولی مہر',
     wafaqiMohtasibHeading: `Day-${NEPRA_DATA.meta.wafaqiMohtasib.escalationDayThreshold} Wafaqi Mohtasib Escalation (Free, ${NEPRA_DATA.meta.wafaqiMohtasib.regionalOfficesCount} Offices, >${NEPRA_DATA.meta.wafaqiMohtasib.implementationRatePercent}% Implementation)`,
     complaintLockedBanner:
       'Anti-Abuse Guard: Complaint submission is locked because your meter reading, <=30 billing days, and tariff math match.'
@@ -60,7 +60,7 @@ export const I18N_DICTIONARY = {
     humanGateConfirm: 'تصدیق کریں اور پیکیٹ کھولیں',
     humanGateCancel: 'منسوخ کریں',
     sdoPacketTitle: 'بجلی بل درستگی کی درخواست (کاپی 1 اور کاپی 2 ڈائری مہر)',
-    sdoDiaryBoxTitle: 'کاپی 2 — ایس ڈی او دفتر وصولی / ڈائری نمبر و تاریخ مہر',
+    sdoDiaryBoxTitle: 'کاپی 2 — ڈائری نمبر اور وصولی مہر / Diary No. & Receiving Stamp',
     wafaqiMohtasibHeading: `دن ${NEPRA_DATA.meta.wafaqiMohtasib.escalationDayThreshold} وفاقی محتسب اپیل (مفت، ${NEPRA_DATA.meta.wafaqiMohtasib.regionalOfficesCount} دفاتر، ${NEPRA_DATA.meta.wafaqiMohtasib.implementationRatePercent}% سے زائد عملدرآمد)`,
     complaintLockedBanner:
       'غلط شکایت روک تھام: آپ کی میٹر ریڈنگ، بل کے دن (30 یا کم) اور نیپرا حساب درست ہیں، اس لیے شکایت کا بٹن بند ہے۔'

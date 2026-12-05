@@ -8,13 +8,8 @@ import {
   type HaqGuardAuditResult,
   type SupportedLocale
 } from '@haqguard/core';
-import { Mic, ShieldAlert, ShieldCheck, Volume2 } from 'lucide-react';
-import {
-  isSpeechSynthesisSupported,
-  isVoiceRecognitionSupported,
-  speakAloud,
-  startVoiceNumberCapture
-} from '../lib/speech.js';
+import { ArrowRight, Mic, ShieldAlert, ShieldCheck, Volume2 } from 'lucide-react';
+import { speakAloud, startVoiceNumberCapture } from '../lib/speech.js';
 import { BdiNum, NumericInput, PkrAmount } from './Bdi.js';
 
 interface ParentModeViewProps {
@@ -23,6 +18,7 @@ interface ParentModeViewProps {
   audit: HaqGuardAuditResult;
   onChangeInput: (next: BillAuditInput) => void;
   onOpenCdd: () => void;
+  onOpenAuditor: () => void;
   onExitParentMode: () => void;
 }
 
@@ -32,6 +28,7 @@ export function ParentModeView({
   audit,
   onChangeInput,
   onOpenCdd,
+  onOpenAuditor,
   onExitParentMode
 }: ParentModeViewProps) {
   const isUrdu = locale === 'ur';
@@ -44,13 +41,28 @@ export function ParentModeView({
   const protectedCap = NEPRA_DATA.tariffs.protected.maxConsecutiveUnits;
   const isOver200 = audit.comparison.expected.normalizedUnits30d > protectedCap;
 
+  function stepUnits(delta: number) {
+    const nextUnits = Math.max(0, Math.round(input.billedUnits + delta));
+    onChangeInput({
+      ...input,
+      billedUnits: nextUnits
+    });
+  }
+
   function speakParentVerdict(unitsOverride?: number) {
     const unitsToSay = unitsOverride ?? input.billedUnits;
     const expectedText = formatPaisaAsPkr(expectedPaisa);
     const msg = isUrdu
       ? `آپ کے ${unitsToSay} یونٹس کا قانونی بل ${expectedText} بنتا ہے۔ ${overchargePaisa > 0 ? `بل میں ${formatPaisaAsPkr(overchargePaisa)} زیادہ مانگے جا رہے ہیں۔` : 'بل کا حساب درست ہے۔'}`
       : `For ${unitsToSay} units, your legal bill is ${expectedText}. ${overchargePaisa > 0 ? `You were overcharged by ${formatPaisaAsPkr(overchargePaisa)}.` : 'Your tariff calculation matches.'}`;
-    speakAloud(msg, isUrdu ? 'ur-PK' : 'en-US');
+    const ok = speakAloud(msg, isUrdu ? 'ur-PK' : 'en-US');
+    if (!ok) {
+      setVoiceNote(
+        isUrdu
+          ? 'اس براؤزر میں آواز سے پڑھنے کی سہولت دستیاب نہیں — اوپر اسکرین پر بل کی مکمل تفصیل دیکھیں۔'
+          : 'Read-aloud voice output is unavailable in this browser; your full legal bill verdict is shown above.'
+      );
+    }
   }
 
   function handleVoiceUnits() {
@@ -86,7 +98,7 @@ export function ParentModeView({
   }
 
   return (
-    <div className="space-y-6 text-start">
+    <div data-testid="parent-mode-view" className="space-y-6 text-start">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-extrabold">
@@ -94,27 +106,40 @@ export function ParentModeView({
           </h2>
           <p className="text-sm hg-muted">
             {isUrdu
-              ? 'صرف 3 آسان کارڈز — پڑھیں، سنیں یا بول کر یونٹ بتائیں۔'
-              : '3 high-visibility cards with voice input and read-aloud.'}
+              ? 'صرف 3 آسان کارڈز — پڑھیں، سنیں، 10 یونٹ کم زیادہ کریں یا آواز سے بتائیں۔'
+              : '3 high-visibility cards with -10/+10 stepper, voice input, and read-aloud.'}
           </p>
         </div>
 
         <button
           type="button"
           onClick={onExitParentMode}
-          className="hg-surface rounded-xl border-2 px-4 py-2.5 text-sm font-bold"
+          className="hg-surface min-h-[48px] rounded-xl border-2 px-4 py-2.5 text-sm font-bold"
         >
           {isUrdu ? 'مکمل موڈ پر واپس جائیں' : 'Exit Parent Mode'}
         </button>
       </div>
 
+      {voiceNote && (
+        <div
+          role="status"
+          data-testid="parent-voice-toast"
+          className="hg-accent-soft rounded-2xl border-2 p-4 text-sm font-bold"
+        >
+          {voiceNote}
+        </div>
+      )}
+
       {/* 3 Giant WCAG-AAA Cards */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         {/* Card 1: Check My Bill */}
-        <section className="hg-surface flex min-h-[260px] flex-col justify-between rounded-3xl border-4 p-6 shadow-sm">
+        <section
+          data-testid="parent-card-1"
+          className="hg-surface flex min-h-[280px] flex-col justify-between rounded-3xl border-4 p-6 shadow-sm"
+        >
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-lg font-extrabold">
-              <ShieldCheck className="h-7 w-7" aria-hidden="true" />
+              <ShieldCheck className="h-7 w-7 shrink-0" aria-hidden="true" />
               <h3>{t.parentCardCheckBill}</h3>
             </div>
 
@@ -122,7 +147,7 @@ export function ParentModeView({
               <div className="text-sm font-bold">
                 {isUrdu ? 'صحیح قانونی بل:' : 'Legal Expected Bill:'}
               </div>
-              <div className="text-3xl font-black">
+              <div data-testid="parent-expected-bill" className="text-3xl font-black">
                 <PkrAmount paisa={expectedPaisa} />
               </div>
               {overchargePaisa > 0 && (
@@ -136,29 +161,33 @@ export function ParentModeView({
 
           <button
             type="button"
+            data-testid="parent-read-aloud-btn"
             onClick={() => speakParentVerdict()}
-            disabled={!isSpeechSynthesisSupported()}
-            className="hg-accent mt-4 flex min-h-[60px] w-full items-center justify-center gap-3 rounded-2xl px-5 py-4 text-lg font-extrabold disabled:opacity-50"
+            className="hg-accent mt-4 flex min-h-[60px] w-full items-center justify-center gap-3 rounded-2xl px-5 py-4 text-lg font-extrabold"
           >
-            <Volume2 className="h-6 w-6" aria-hidden="true" />
+            <Volume2 className="h-6 w-6 shrink-0" aria-hidden="true" />
             <span>{t.voiceReadAloud}</span>
           </button>
         </section>
 
-        {/* Card 2: Save 200-Unit Limit */}
-        <section className="hg-surface flex min-h-[260px] flex-col justify-between rounded-3xl border-4 p-6 shadow-sm">
+        {/* Card 2: Save 200-Unit Limit with -10 / +10 Stepper */}
+        <section
+          data-testid="parent-card-2"
+          className="hg-surface flex min-h-[280px] flex-col justify-between rounded-3xl border-4 p-6 shadow-sm"
+        >
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-lg font-extrabold">
-              <ShieldAlert className="h-7 w-7" aria-hidden="true" />
+              <ShieldAlert className="h-7 w-7 shrink-0" aria-hidden="true" />
               <h3>{t.parentCardSave200}</h3>
             </div>
 
             <div
+              data-testid="parent-verdict-box"
               className={`rounded-2xl border-2 p-4 space-y-1 ${
                 isOver200 ? 'hg-danger-soft' : 'hg-accent-soft'
               }`}
             >
-              <div className="text-2xl font-black">
+              <div data-testid="parent-normalized-units" className="text-2xl font-black">
                 <BdiNum>{audit.comparison.expected.normalizedUnits30d} / 200</BdiNum>{' '}
                 {isUrdu ? 'یونٹ' : 'Units'}
               </div>
@@ -172,10 +201,34 @@ export function ParentModeView({
                     : 'Safe! You are within the 200-unit Protected threshold.'}
               </p>
             </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                data-testid="parent-step-minus10"
+                onClick={() => stepUnits(-10)}
+                aria-label={isUrdu ? '10 یونٹ کم کریں' : 'Subtract 10 units'}
+                className="hg-surface-alt flex min-h-[60px] items-center justify-center gap-1.5 rounded-2xl border-2 px-4 py-3 text-xl font-black"
+              >
+                <BdiNum>-10</BdiNum>
+                <span className="text-sm">{isUrdu ? 'یونٹ' : 'u'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="parent-step-plus10"
+                onClick={() => stepUnits(10)}
+                aria-label={isUrdu ? '10 یونٹ بڑھائیں' : 'Add 10 units'}
+                className="hg-surface-alt flex min-h-[60px] items-center justify-center gap-1.5 rounded-2xl border-2 px-4 py-3 text-xl font-black"
+              >
+                <BdiNum>+10</BdiNum>
+                <span className="text-sm">{isUrdu ? 'یونٹ' : 'u'}</span>
+              </button>
+            </div>
           </div>
 
           <button
             type="button"
+            data-testid="parent-open-cdd-btn"
             onClick={onOpenCdd}
             className="hg-surface-alt mt-4 flex min-h-[60px] w-full items-center justify-center rounded-2xl border-2 px-5 py-4 text-lg font-extrabold"
           >
@@ -183,11 +236,14 @@ export function ParentModeView({
           </button>
         </section>
 
-        {/* Card 3: Speak Numbers */}
-        <section className="hg-surface flex min-h-[260px] flex-col justify-between rounded-3xl border-4 p-6 shadow-sm">
+        {/* Card 3: Speak / Enter Numbers & Open Main Auditor */}
+        <section
+          data-testid="parent-card-3"
+          className="hg-surface flex min-h-[280px] flex-col justify-between rounded-3xl border-4 p-6 shadow-sm"
+        >
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-lg font-extrabold">
-              <Mic className="h-7 w-7" aria-hidden="true" />
+              <Mic className="h-7 w-7 shrink-0" aria-hidden="true" />
               <h3>{t.parentCardSpeakNumbers}</h3>
             </div>
 
@@ -207,29 +263,33 @@ export function ParentModeView({
               />
             </div>
 
-            {voiceNote && (
-              <p className="hg-accent-soft rounded-xl border p-2.5 text-sm font-bold">
-                {voiceNote}
-              </p>
-            )}
+            <button
+              type="button"
+              data-testid="parent-mic-btn"
+              onClick={handleVoiceUnits}
+              className="hg-surface-alt flex min-h-[60px] w-full items-center justify-center gap-3 rounded-2xl border-2 px-5 py-3 text-base font-extrabold"
+            >
+              <Mic className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>
+                {listening
+                  ? isUrdu
+                    ? 'سن رہا ہوں...'
+                    : 'Listening...'
+                  : isUrdu
+                    ? 'مائیک دبائیں اور یونٹ بولیں'
+                    : 'Tap Mic & Speak Units'}
+              </span>
+            </button>
           </div>
 
           <button
             type="button"
-            onClick={handleVoiceUnits}
-            disabled={!isVoiceRecognitionSupported()}
-            className="hg-accent mt-4 flex min-h-[60px] w-full items-center justify-center gap-3 rounded-2xl px-5 py-4 text-lg font-extrabold disabled:opacity-50"
+            data-testid="parent-open-auditor-btn"
+            onClick={onOpenAuditor}
+            className="hg-accent mt-4 flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-4 text-lg font-extrabold"
           >
-            <Mic className="h-6 w-6" aria-hidden="true" />
-            <span>
-              {listening
-                ? isUrdu
-                  ? 'سن رہا ہوں...'
-                  : 'Listening...'
-                : isUrdu
-                  ? 'مائیک دبائیں اور یونٹ بولیں'
-                  : 'Tap Mic & Speak Units'}
-            </span>
+            <span>{isUrdu ? 'مکمل آڈٹ تفصیل کھولیں' : 'Check Full Bill Audit'}</span>
+            <ArrowRight className="h-5 w-5 shrink-0 rtl:scale-x-[-1]" aria-hidden="true" />
           </button>
         </section>
       </div>

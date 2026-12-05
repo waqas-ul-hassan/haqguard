@@ -3,6 +3,9 @@ import {
   auditInstallmentMarkup,
   auditPaymentCutoff,
   auditRcoFee,
+  auditTenantProtection,
+  auditVacantSSShield,
+  compareBillWithCsmProRata,
   evaluateSolarNetBilling,
   parseNumericInput,
   verifySubsidyUrlOrMessage,
@@ -14,18 +17,21 @@ import {
   AlertOctagon,
   Calculator,
   Clock,
+  Home,
   ShieldAlert,
   ShieldCheck,
-  SunMedium
+  SunMedium,
+  UserCheck
 } from 'lucide-react';
 import { BdiNum, NumericInput, PkrAmount } from './Bdi.js';
 
 interface CsmToolsViewProps {
   locale: SupportedLocale;
   input: BillAuditInput;
+  onChangeInput?: (next: BillAuditInput) => void;
 }
 
-export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
+export function CsmToolsView({ locale, input, onChangeInput }: CsmToolsViewProps) {
   const isUrdu = locale === 'ur';
 
   // 1. Installment Markup Auditor state
@@ -58,6 +64,47 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
   const [solarOffPeakExport, setSolarOffPeakExport] = useState('320');
   const [grandfathered, setGrandfathered] = useState(true);
   const [capacityMod, setCapacityMod] = useState(false);
+
+  // 6. CSM 4.3.6 Vacant / "SS" & 8.2.9 Tenant Protection state
+  const [ssVacantChecked, setSsVacantChecked] = useState(
+    () => input.isVacantPremises || input.meterStatusCode === 'SS'
+  );
+  const [ssArrearsPkr, setSsArrearsPkr] = useState(() =>
+    String((input.billedDetectionOrAveragePaisa || 450_000) / 100)
+  );
+  const [tenantNoCnic, setTenantNoCnic] = useState(() => input.isTenantWithoutLandlordCnic);
+  const [pendingComplaint, setPendingComplaint] = useState(
+    () => input.hasPendingWrittenComplaint
+  );
+
+  const vacantAudit = useMemo(() => {
+    const vacantInput: BillAuditInput = {
+      ...input,
+      billedUnits: 0,
+      billedTotalPaisa: undefined,
+      meterStatusCode: ssVacantChecked ? 'SS' : input.meterStatusCode,
+      isVacantPremises: ssVacantChecked,
+      billedDetectionOrAveragePaisa: Math.max(
+        0,
+        Math.round((parseNumericInput(ssArrearsPkr) ?? 0) * 100)
+      )
+    };
+    const comp = compareBillWithCsmProRata(vacantInput);
+    return {
+      expectedMinPaisa: comp.expected.totalPayablePaisa,
+      finding: auditVacantSSShield(vacantInput, comp)
+    };
+  }, [input, ssVacantChecked, ssArrearsPkr]);
+
+  const tenantAudit = useMemo(
+    () =>
+      auditTenantProtection({
+        ...input,
+        isTenantWithoutLandlordCnic: tenantNoCnic,
+        hasPendingWrittenComplaint: pendingComplaint
+      }),
+    [input, tenantNoCnic, pendingComplaint]
+  );
 
   const installmentAudit = useMemo(
     () =>
@@ -182,6 +229,7 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
           </div>
 
           <div
+            data-testid="csm-installment-result"
             className={`rounded-xl border-2 p-3 text-xs space-y-1 ${
               installmentAudit.overchargePaisa > 0 ? 'hg-danger-soft' : 'hg-accent-soft'
             }`}
@@ -224,18 +272,26 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
 
           <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5 text-xs font-semibold">
             <input
+              id="rco-ero-checkbox"
               type="checkbox"
               checked={meterRemovedEro}
               onChange={(e) => setMeterRemovedEro(e.target.checked)}
             />
             <span>
-              {isUrdu
-                ? 'ERO کے تحت میٹر واقعی اتارا گیا تھا (ورنہ فیس Rs 0)'
-                : 'Meter was physically removed under an ERO (Rs 0 otherwise)'}
+              {isUrdu ? (
+                <>
+                  ERO کے تحت میٹر واقعی اتارا گیا تھا (ورنہ فیس <BdiNum>Rs 0</BdiNum>)
+                </>
+              ) : (
+                <>
+                  Meter was physically removed under an ERO (<BdiNum>Rs 0</BdiNum> otherwise)
+                </>
+              )}
             </span>
           </label>
 
           <div
+            data-testid="csm-rco-result"
             className={`rounded-xl border-2 p-3 text-xs space-y-1 ${
               rcoAudit.overchargePaisa > 0 ? 'hg-danger-soft' : 'hg-accent-soft'
             }`}
@@ -270,13 +326,13 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
                 id="pay-channel"
                 value={payChannel}
                 onChange={(e) => setPayChannel(e.target.value as PaymentCutoffInput['channel'])}
-                className="hg-surface w-full rounded-xl border-2 px-2 py-2 text-xs font-semibold"
+                className="hg-surface min-h-[44px] w-full rounded-xl border-2 px-2 py-2 text-xs font-semibold"
               >
                 <option value="nayapay">NayaPay</option>
                 <option value="jazzcash">JazzCash</option>
                 <option value="easypaisa">EasyPaisa</option>
                 <option value="raast">Raast / 1LINK</option>
-                <option value="bank_branch">Bank Branch</option>
+                <option value="bank_branch">{isUrdu ? 'بینک برانچ' : 'Bank Branch'}</option>
               </select>
             </div>
             <div>
@@ -314,6 +370,7 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
           </div>
 
           <div
+            data-testid="csm-cutoff-result"
             className={`rounded-xl border-2 p-3 text-xs space-y-2 ${
               paymentCutoff.doNotDoublePay ? 'hg-warn-soft' : 'hg-surface-alt'
             }`}
@@ -340,7 +397,7 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
             <button
               type="button"
               onClick={() => setScamInput('https://css.pitc.com.pk/subsidy')}
-              className="hg-surface-alt rounded-lg border px-2.5 py-1 text-xs font-bold"
+              className="hg-surface-alt min-h-[44px] rounded-lg border px-3 py-2 text-xs font-bold"
             >
               {isUrdu ? 'مستند مثال (PITC)' : 'Test Official css.pitc.com.pk'}
             </button>
@@ -351,22 +408,28 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
                   'Free Bijli Subsidy https://bit.ly/pk-relief send CNIC 35202-1234567-1 OTP and JazzCash 0300-1234567'
                 )
               }
-              className="hg-surface-alt rounded-lg border px-2.5 py-1 text-xs font-bold"
+              className="hg-surface-alt min-h-[44px] rounded-lg border px-3 py-2 text-xs font-bold"
             >
               {isUrdu ? 'فراڈ پیغام مثال' : 'Test Phishing Scam'}
             </button>
           </div>
 
           <textarea
+            id="scam-verifier-input"
             rows={3}
             dir="ltr"
             value={scamInput}
             onChange={(e) => setScamInput(e.target.value)}
-            placeholder="Paste SMS text or QR URL here..."
+            placeholder={
+              isUrdu
+                ? 'ایس ایم ایس پیغام یا QR لنک یہاں پیسٹ کریں...'
+                : 'Paste SMS text or QR URL here...'
+            }
             className="hg-surface w-full rounded-xl border-2 p-3 text-xs font-medium"
           />
 
           <div
+            data-testid="csm-scam-result"
             className={`rounded-xl border-2 p-3 text-xs space-y-1 ${
               scamVerdict.verdict === 'SAFE_OFFICIAL'
                 ? 'hg-accent-soft'
@@ -376,8 +439,16 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
             }`}
           >
             <div className="flex items-center gap-1.5 font-extrabold">
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <BdiNum>{scamVerdict.verdict}</BdiNum>
+              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {isUrdu
+                  ? scamVerdict.verdict === 'SAFE_OFFICIAL'
+                    ? 'مستند سرکاری لنک'
+                    : scamVerdict.verdict === 'SUSPICIOUS_SCAM'
+                      ? 'مشکوک / فراڈ کا خطرہ'
+                      : 'غیر مصدقہ بیرونی لنک'
+                  : scamVerdict.verdict}
+              </span>
             </div>
             {(isUrdu ? scamVerdict.redFlagsUr : scamVerdict.redFlagsEn).length === 0 ? (
               <p>
@@ -514,12 +585,163 @@ export function CsmToolsView({ locale, input }: CsmToolsViewProps) {
           </div>
         </div>
 
-        <ul className="list-disc ps-5 text-xs space-y-1">
+        <ul data-testid="csm-solar-result" className="list-disc ps-5 text-xs space-y-1">
           {(isUrdu ? solarResult.guidanceUr : solarResult.guidanceEn).map((g) => (
             <li key={g}>{g}</li>
           ))}
         </ul>
       </section>
+
+      {/* 6 & 7. CSM 4.3.6 Vacant / "SS" Shield + CSM 8.2.9 Tenant Disconnection Protection */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* (d) CSM 4.3.6 Vacant / "SS" Shield */}
+        <section className="hg-surface space-y-4 rounded-2xl border-2 p-5 shadow-sm lg:col-span-6">
+          <div className="flex items-center gap-2">
+            <Home className="h-5 w-5" aria-hidden="true" />
+            <h2 className="text-lg font-bold">
+              {isUrdu
+                ? 'خالی گھر / صفر یونٹ (SS) تحفظ (CSM 4.3.6)'
+                : 'Vacant / "SS" 0-Unit Detection Shield (CSM 4.3.6)'}
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5 text-xs font-semibold">
+              <input
+                id="csm-vacant-checkbox"
+                type="checkbox"
+                checked={ssVacantChecked}
+                onChange={(e) => {
+                  setSsVacantChecked(e.target.checked);
+                  onChangeInput?.({
+                    ...input,
+                    isVacantPremises: e.target.checked,
+                    meterStatusCode: e.target.checked ? 'SS' : 'NORMAL'
+                  });
+                }}
+              />
+              <span>
+                {isUrdu ? 'مکان خالی / میٹر SS ہے' : 'Premises Vacant / Meter Marked "SS"'}
+              </span>
+            </label>
+            <div>
+              <label htmlFor="csm-vacant-arrears" className="mb-1 block text-xs font-bold">
+                {isUrdu ? 'اوسط / ڈیٹیکشن بقایا (Rs)' : 'Charged Detection/Average (PKR)'}
+              </label>
+              <NumericInput
+                id="csm-vacant-arrears"
+                value={ssArrearsPkr}
+                onChangeValue={(val) => {
+                  setSsArrearsPkr(val);
+                  const num = parseNumericInput(val);
+                  onChangeInput?.({
+                    ...input,
+                    billedDetectionOrAveragePaisa: num !== null ? Math.round(num * 100) : 0
+                  });
+                }}
+              />
+            </div>
+          </div>
+
+          <div
+            data-testid="csm-vacant-result"
+            className={`rounded-xl border-2 p-3 text-xs space-y-1 ${
+              vacantAudit.finding?.severity === 'violation' ? 'hg-danger-soft' : 'hg-accent-soft'
+            }`}
+          >
+            <div className="font-bold">
+              {isUrdu ? 'قانونی کم از کم چارج: ' : 'Statutory Minimum Charge: '}
+              <PkrAmount paisa={vacantAudit.expectedMinPaisa} showDecimals />
+            </div>
+            <p>
+              {vacantAudit.finding
+                ? isUrdu
+                  ? vacantAudit.finding.summaryUr
+                  : vacantAudit.finding.summaryEn
+                : isUrdu
+                  ? 'خالی گھر یا SS حالت منتخب کر کے غیر قانونی ڈیٹیکشن چارج چیک کریں۔'
+                  : 'Enable Vacant / "SS" above to audit unlawful arbitrary detection or average billing.'}
+            </p>
+          </div>
+        </section>
+
+        {/* (e) CSM 8.2.9 Tenant Disconnection Protection */}
+        <section className="hg-surface space-y-4 rounded-2xl border-2 p-5 shadow-sm lg:col-span-6">
+          <div className="flex items-center gap-2">
+            <UserCheck className="h-5 w-5" aria-hidden="true" />
+            <h2 className="text-lg font-bold">
+              {isUrdu
+                ? 'کرایہ دار اور زیرِ التوا شکایت تحفظ (CSM 8.2.9)'
+                : 'Tenant & Disconnection Protection (CSM 8.2.9)'}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap gap-3 text-xs font-semibold">
+            <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5">
+              <input
+                id="csm-tenant-checkbox"
+                type="checkbox"
+                checked={tenantNoCnic}
+                onChange={(e) => {
+                  setTenantNoCnic(e.target.checked);
+                  onChangeInput?.({
+                    ...input,
+                    isTenantWithoutLandlordCnic: e.target.checked
+                  });
+                }}
+              />
+              <span>
+                {isUrdu
+                  ? 'کرایہ دار (مالک مکان CNIC کے بغیر)'
+                  : 'Tenant Without Landlord CNIC'}
+              </span>
+            </label>
+            <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5">
+              <input
+                id="csm-pending-complaint-checkbox"
+                type="checkbox"
+                checked={pendingComplaint}
+                onChange={(e) => {
+                  setPendingComplaint(e.target.checked);
+                  onChangeInput?.({
+                    ...input,
+                    hasPendingWrittenComplaint: e.target.checked
+                  });
+                }}
+              />
+              <span>
+                {isUrdu
+                  ? 'تحریری بل شکایت زیرِ التوا ہے'
+                  : 'Pending Written Billing Complaint'}
+              </span>
+            </label>
+          </div>
+
+          <div
+            data-testid="csm-tenant-result"
+            className="hg-accent-soft rounded-xl border-2 p-3 text-xs space-y-1"
+          >
+            <div className="font-bold">
+              {tenantAudit
+                ? isUrdu
+                  ? tenantAudit.titleUr
+                  : tenantAudit.titleEn
+                : isUrdu
+                  ? 'NEPRA CSM 8.2.9 کرایہ دار تحفظ'
+                  : 'NEPRA CSM 8.2.9 Disconnection Bar'}
+            </div>
+            <p>
+              {tenantAudit
+                ? isUrdu
+                  ? tenantAudit.summaryUr
+                  : tenantAudit.summaryEn
+                : isUrdu
+                  ? 'تحریری بل شکایت زیرِ التوا ہونے تک بجلی منقطع نہیں کی جا سکتی۔ کرایہ دار مالک کے CNIC کے بغیر شکایت درج کر سکتا ہے۔'
+                  : 'Supply cannot be disconnected while a written billing complaint is pending; tenants can file using tenancy agreement + Ref No. without landlord CNIC.'}
+            </p>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

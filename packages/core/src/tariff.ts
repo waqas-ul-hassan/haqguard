@@ -22,6 +22,7 @@ export interface BillCalculationBreakdown {
   fcSurchargePaisa: number;
   fpaPaisa: number;
   qtaPaisa: number;
+  adjPaisa: number;
   electricityDutyPaisa: number;
   gstPaisa: number;
   sec235IncomeTaxPaisa: number;
@@ -89,9 +90,18 @@ export function resolveTariffCategory(
     return 'lifeline';
   }
 
+  const hasHistoryArray =
+    input.sixMonthUnitsHistory !== undefined && input.sixMonthUnitsHistory.length > 0;
+  const sixMonthHistoryEligible = hasHistoryArray
+    ? input.sixMonthUnitsHistory!.length >= tariffs.protected.consecutiveMonthsRequired &&
+      input.sixMonthUnitsHistory!.every(
+        (units) => units <= tariffs.protected.maxConsecutiveUnits
+      )
+    : input.hasSixMonthProtectedHistory;
+
   const eligibleForProtected =
     input.sanctionedLoadKw < tariffs.protected.maxSanctionedLoadKwExclusive &&
-    input.hasSixMonthProtectedHistory &&
+    sixMonthHistoryEligible &&
     unitsForCategoryLookup <= tariffs.protected.maxConsecutiveUnits;
 
   if (eligibleForProtected) {
@@ -271,10 +281,11 @@ function calculateBreakdownCore(
 
   const ptvFeePaisa = taxesAndSurcharges.ptvFeePaisa;
   const muctPaisa = resolveMuctPaisa(normalizedUnits30d, input);
+  const adjPaisa = input.adjPaisa ?? 0;
 
   const totalPayablePaisa = Math.max(
     0,
-    preIncomeTaxSubtotalPaisa + sec235IncomeTaxPaisa + ptvFeePaisa + muctPaisa
+    preIncomeTaxSubtotalPaisa + sec235IncomeTaxPaisa + ptvFeePaisa + muctPaisa + adjPaisa
   );
 
   return {
@@ -291,6 +302,7 @@ function calculateBreakdownCore(
     fcSurchargePaisa,
     fpaPaisa,
     qtaPaisa,
+    adjPaisa,
     electricityDutyPaisa,
     gstPaisa,
     sec235IncomeTaxPaisa,

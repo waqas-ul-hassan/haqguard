@@ -74,7 +74,7 @@ describe('@haqguard/web Phase 5 gate, Dexie vault, stamper & handoffs', () => {
     expect(lescoAudit.escalation.mailtoUri).toContain(
       'mailto:qaccms@pitc.com.pk?cc=ccms@pitc.com.pk'
     );
-    expect(lescoAudit.escalation.whatsappUri).toBeNull();
+    expect(lescoAudit.escalation.whatsappUri).toMatch(/^https:\/\/wa\.me\/\?text=/);
 
     const keAudit = runHaqGuardAudit({ ...BILL_PRESETS[0]!.input, utility: 'KE' }, { humanApproved: true });
     expect(keAudit.escalation.smsUri).toMatch(/^sms:8119\?body=/);

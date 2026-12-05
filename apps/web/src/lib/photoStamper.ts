@@ -119,16 +119,17 @@ export async function stampWallMeterPhoto(params: {
   ctx.fillText(
     `HAQGUARD PROOF | ${params.utilityCode} | REF: ${cleanRef} | METER: ${params.readingKwh} kWh`,
     16,
-    stripY + 30
+    stripY + 30,
+    drawW - 32
   );
 
   ctx.fillStyle = '#a7f3d0';
   ctx.font = '14px monospace';
-  ctx.fillText(`TIME: ${timestampPkt}`, 16, stripY + 56);
+  ctx.fillText(`TIME: ${timestampPkt}`, 16, stripY + 56, drawW - 32);
 
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '12px monospace';
-  ctx.fillText(`SHA-256: ${sha256Hex}`, 16, stripY + 82);
+  ctx.fillText(`SHA-256: ${sha256Hex}`, 16, stripY + 82, drawW - 32);
 
   const pngDataUrl = canvas.toDataURL('image/png');
   return {

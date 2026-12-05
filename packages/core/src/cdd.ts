@@ -47,6 +47,7 @@ export interface SixMonthProtectedCliffResult {
   protectedSixMonthTotalPaisa: number;
   unprotectedSixMonthTotalPaisa: number;
   totalPenaltyPaisa: number;
+  tariffAndGstPenaltyPaisa: number;
 }
 
 export interface ApplianceCutInput {
@@ -252,6 +253,8 @@ export function computeSixMonthProtectedCliff(params: {
   const months: SixMonthCliffMonth[] = [];
   let protectedSixMonthTotalPaisa = 0;
   let unprotectedSixMonthTotalPaisa = 0;
+  let tariffAndGstPenaltyPaisa = 0;
+  const gstBps = NEPRA_DATA.taxesAndSurcharges.gstBps;
 
   for (let m = 1; m <= lookback; m += 1) {
     const safeUnits = m === 1 ? protectedCap : typicalUnits;
@@ -268,6 +271,16 @@ export function computeSixMonthProtectedCliff(params: {
       billedUnits: cliffUnits,
       hasSixMonthProtectedHistory: false
     });
+
+    const protTariffWithGst = Math.round(
+      ((protectedBill.energyCostPaisa + protectedBill.fixedChargePaisa) * (10000 + gstBps)) /
+        10000
+    );
+    const unprotTariffWithGst = Math.round(
+      ((unprotectedBill.energyCostPaisa + unprotectedBill.fixedChargePaisa) * (10000 + gstBps)) /
+        10000
+    );
+    tariffAndGstPenaltyPaisa += unprotTariffWithGst - protTariffWithGst;
 
     const deltaPaisa = unprotectedBill.totalPayablePaisa - protectedBill.totalPayablePaisa;
     protectedSixMonthTotalPaisa += protectedBill.totalPayablePaisa;
@@ -286,7 +299,8 @@ export function computeSixMonthProtectedCliff(params: {
     months,
     protectedSixMonthTotalPaisa,
     unprotectedSixMonthTotalPaisa,
-    totalPenaltyPaisa: unprotectedSixMonthTotalPaisa - protectedSixMonthTotalPaisa
+    totalPenaltyPaisa: unprotectedSixMonthTotalPaisa - protectedSixMonthTotalPaisa,
+    tariffAndGstPenaltyPaisa
   };
 }
 

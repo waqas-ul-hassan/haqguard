@@ -47,23 +47,44 @@ export interface HaqGuardAuditResult {
   canUnlockEscalationPacket: boolean;
 }
 
+function nowHiResMs(): number {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
+}
+
+function elapsedMsSince(startMs: number): number {
+  const delta = nowHiResMs() - startMs;
+  return Number(Math.max(0.01, delta).toFixed(2));
+}
+
 export function runHaqGuardAudit(
   rawInput: BillAuditInput,
-  options?: { humanApproved?: boolean }
+  options?: { humanApproved?: boolean; highContrast?: boolean }
 ): HaqGuardAuditResult {
+  const t0Norm = nowHiResMs();
   const sanitizedRef = toAsciiDigits(rawInput.referenceNumber).replace(/[^0-9A-Za-z-]/g, '');
   const input = BillAuditInputSchema.parse({
     ...rawInput,
     referenceNumber: sanitizedRef
   });
+  const normDurationMs = elapsedMsSince(t0Norm);
 
   const utilityInfo = getUtilityInfo(input.utility);
-  const comparison = compareBillWithCsmProRata(input);
-  const wallCheck = auditWallMeterAndRollover(input);
 
+  const t0Tariff = nowHiResMs();
+  const comparison = compareBillWithCsmProRata(input);
+  const tariffDurationMs = elapsedMsSince(t0Tariff);
+
+  const t0Wall = nowHiResMs();
+  const wallCheck = auditWallMeterAndRollover(input);
+  const wallDurationMs = elapsedMsSince(t0Wall);
+
+  const t0ProRata = nowHiResMs();
   const findings: CsmFinding[] = [];
   const proRataFinding = auditProRataTrap(input, comparison);
   if (proRataFinding) findings.push(proRataFinding);
+  const proRataDurationMs = elapsedMsSince(t0ProRata);
+
   if (wallCheck.finding) findings.push(wallCheck.finding);
 
   const vacantFinding = auditVacantSSShield(input, comparison);
@@ -75,8 +96,10 @@ export function runHaqGuardAudit(
   const ptvFinding = auditPtvFeeViolation(input);
   if (ptvFinding) findings.push(ptvFinding);
 
+  const t0Gate = nowHiResMs();
   const complaintGate = evaluateComplaintGate(input, comparison, wallCheck);
   const humanApproved = Boolean(options?.humanApproved) && !complaintGate.complaintLocked;
+  const gateDurationMs = elapsedMsSince(t0Gate);
 
   const billedGapPaisa =
     comparison.billedVariancePaisa !== null && comparison.billedVariancePaisa > 500
@@ -96,13 +119,16 @@ export function runHaqGuardAudit(
     comparison.ptvViolationPaisa > 0 ||
     findings.some((f) => f.severity === 'violation');
 
+  const t0Extract = nowHiResMs();
   const usedVision =
     input.extractionSource === 'byok_vision' || input.extractionSource === 'worker_vision';
+  const extractDurationMs = elapsedMsSince(t0Extract);
 
   const trace: AgentTraceStep[] = [
     {
       step: 'extract_bill_byok',
       status: usedVision ? 'pass' : 'skipped',
+      durationMs: extractDurationMs,
       titleEn: 'Extract Bill Perception',
       titleUr: 'بل اسکین / دستی اندراج',
       detailEn: usedVision
@@ -115,6 +141,7 @@ export function runHaqGuardAudit(
     {
       step: 'normalize_urdu_digits',
       status: 'pass',
+      durationMs: normDurationMs,
       titleEn: 'Normalize Urdu & BiDi Digits',
       titleUr: 'اردو اور انگریزی ہندسوں کی تصدیق',
       detailEn: `Normalized Ref "${input.referenceNumber || 'N/A'}" and ${input.billedUnits} kWh.`,
@@ -127,6 +154,7 @@ export function runHaqGuardAudit(
         : wallCheck.disambiguationKind === 'MCO_NEEDS_4_READINGS'
           ? 'warn'
           : 'pass',
+      durationMs: wallDurationMs,
       titleEn: 'Verify Wall Meter & MCO/Rollover',
       titleUr: 'دیوار میٹر اور رول اوور جانچ',
       detailEn: wallCheck.finding
@@ -145,6 +173,7 @@ export function runHaqGuardAudit(
           : input.billingDays > NEPRA_DATA.csmRules.standardBillingDays
             ? 'warn'
             : 'pass',
+      durationMs: proRataDurationMs,
       titleEn: 'Check CSM 6.1.1.1 Pro-Rata',
       titleUr: 'CSM 6.1.1.1 پرو ریٹا جانچ',
       detailEn: `${input.billedUnits}u / ${input.billingDays}d = ${comparison.expected.normalizedUnits30d}u per 30d.`,
@@ -154,6 +183,7 @@ export function runHaqGuardAudit(
     {
       step: 'verify_nepra_sro279',
       status: hasNepraFlag ? 'flag' : 'pass',
+      durationMs: tariffDurationMs,
       titleEn: `Verify ${NEPRA_DATA.meta.sro}`,
       titleUr: `${NEPRA_DATA.meta.sro} ریگولیٹری حساب`,
       detailEn: `Expected ${formatPaisaAsPkr(comparison.expected.totalPayablePaisa)} (${comparison.expected.slabLabel}).`,
@@ -167,6 +197,7 @@ export function runHaqGuardAudit(
         : humanApproved
           ? 'pass'
           : 'ready',
+      durationMs: gateDurationMs,
       titleEn: 'Human Approval Gate',
       titleUr: 'انسانی منظوری کا مرحلہ',
       detailEn: complaintGate.complaintLocked
@@ -193,10 +224,18 @@ export function runHaqGuardAudit(
   const sealSvg = buildIntegritySealSvg({
     sealCode,
     sroCode: NEPRA_DATA.meta.sro,
-    issuedDate: input.billingMonth
+    issuedDate: input.billingMonth,
+    highContrast: options?.highContrast
   });
 
-  const briefText = `HaqGuard ${input.utility} Ref:${input.referenceNumber || 'N/A'} Units:${input.billedUnits} Expected:${formatPaisaAsPkr(comparison.expected.totalPayablePaisa)} Seal:${sealCode}`;
+  const cleanExpectedPkr = formatPaisaAsPkr(comparison.expected.totalPayablePaisa);
+  const cleanRef = input.referenceNumber || 'N/A';
+  const smsRaw = `HaqGuard ${input.utility} Ref:${cleanRef} U:${input.billedUnits} Exp:${cleanExpectedPkr} Seal:${sealCode}`
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim();
+  const smsBody = smsRaw.length <= 160 ? smsRaw : smsRaw.slice(0, 160);
+
+  const briefText = `HaqGuard ${input.utility} Ref:${cleanRef} Units:${input.billedUnits} Expected:${cleanExpectedPkr} Seal:${sealCode}`;
   const encodedBody = encodeURIComponent(briefText);
   const complaintEmail = utilityInfo.email ?? NEPRA_DATA.csmRules.officialComplaintEmail;
   const ccEmail = NEPRA_DATA.csmRules.officialCcComplaintEmail;
@@ -207,12 +246,12 @@ export function runHaqGuardAudit(
   const escalation: EscalationChannels = {
     utility: utilityInfo,
     smsUri: utilityInfo.smsShortcode
-      ? `sms:${utilityInfo.smsShortcode}?body=${encodedBody}`
+      ? `sms:${utilityInfo.smsShortcode}?body=${encodeURIComponent(smsBody)}`
       : null,
     mailtoUri: `mailto:${complaintEmail}?cc=${ccEmail}&subject=${mailSubject}&body=${encodedBody}`,
     whatsappUri: utilityInfo.whatsapp
       ? `https://wa.me/${utilityInfo.whatsapp}?text=${encodedBody}`
-      : null,
+      : `https://wa.me/?text=${encodedBody}`,
     wafaqiMohtasib: NEPRA_DATA.meta.wafaqiMohtasib
   };
 

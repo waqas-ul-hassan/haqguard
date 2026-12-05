@@ -71,11 +71,31 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+export const DEFAULT_VISION_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function extractBillViaOptionalVision(params: {
   imageBytes: Uint8Array;
   workerEndpoint?: string;
   byokApiKey?: string;
   idempotencyKey?: string;
+  timeoutMs?: number;
 }): Promise<VisionExtractOutcome> {
   if (params.imageBytes.byteLength > 350_000) {
     return {
@@ -88,6 +108,7 @@ export async function extractBillViaOptionalVision(params: {
 
   const endpoint = params.workerEndpoint?.trim();
   const byokKey = params.byokApiKey?.trim();
+  const timeoutMs = params.timeoutMs ?? DEFAULT_VISION_TIMEOUT_MS;
 
   if (endpoint) {
     try {
@@ -100,16 +121,31 @@ export async function extractBillViaOptionalVision(params: {
       const bodyBuffer = new ArrayBuffer(params.imageBytes.byteLength);
       new Uint8Array(bodyBuffer).set(params.imageBytes);
 
-      const res = await fetch(`${endpoint.replace(/\/$/, '')}/api/extract`, {
-        method: 'POST',
-        headers,
-        body: bodyBuffer
-      });
-      const json = (await res.json()) as {
+      const res = await fetchWithTimeout(
+        `${endpoint.replace(/\/$/, '')}/api/extract`,
+        {
+          method: 'POST',
+          headers,
+          body: bodyBuffer
+        },
+        timeoutMs
+      );
+
+      let json: {
         ok?: boolean;
         extracted?: unknown;
         error?: string;
-      };
+      } = {};
+      try {
+        json = (await res.json()) as {
+          ok?: boolean;
+          extracted?: unknown;
+          error?: string;
+        };
+      } catch {
+        json = {};
+      }
+
       if (res.ok && json.ok && json.extracted) {
         const parsed = VisionExtractedBillSchema.safeParse(json.extracted);
         if (parsed.success) {
@@ -125,15 +161,17 @@ export async function extractBillViaOptionalVision(params: {
       return {
         ok: false,
         source: 'manual_fallback',
-        messageEn: json.error ?? 'Vision proxy unavailable; Zero-AI manual entry active.',
+        messageEn:
+          json.error ??
+          `Vision proxy returned HTTP ${res.status}; Zero-AI manual audit active.`,
         messageUr: 'وژن سروس دستیاب نہیں؛ آف لائن دستی اندراج فعال ہے۔'
       };
     } catch {
       return {
         ok: false,
         source: 'manual_fallback',
-        messageEn: 'Offline or worker unreachable; Zero-AI manual mode active.',
-        messageUr: 'انٹرنیٹ یا ورکر دستیاب نہیں؛ مکمل آف لائن موڈ فعال ہے۔'
+        messageEn: 'Offline, timed out (15s), or worker unreachable; Zero-AI manual mode active.',
+        messageUr: 'انٹرنیٹ بند، وقت ختم یا ورکر دستیاب نہیں؛ مکمل آف لائن موڈ فعال ہے۔'
       };
     }
   }
@@ -141,7 +179,7 @@ export async function extractBillViaOptionalVision(params: {
   if (byokKey) {
     try {
       const base64 = uint8ToBase64(params.imageBytes);
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',
         {
           method: 'POST',
@@ -168,7 +206,8 @@ export async function extractBillViaOptionalVision(params: {
               responseMimeType: 'application/json'
             }
           })
-        }
+        },
+        timeoutMs
       );
 
       if (!res.ok) {
@@ -202,8 +241,8 @@ export async function extractBillViaOptionalVision(params: {
       return {
         ok: false,
         source: 'manual_fallback',
-        messageEn: 'BYOK request failed or offline; Zero-AI manual mode active.',
-        messageUr: 'آف لائن یا نیٹ ورک خرابی؛ زیرو-اے آئی دستی موڈ فعال ہے۔'
+        messageEn: 'BYOK request failed, timed out (15s), or offline; Zero-AI manual mode active.',
+        messageUr: 'آف لائن، وقت ختم یا نیٹ ورک خرابی؛ زیرو-اے آئی دستی موڈ فعال ہے۔'
       };
     }
   }

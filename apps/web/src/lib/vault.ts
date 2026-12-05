@@ -31,22 +31,65 @@ class HaqGuardDexieDb extends Dexie {
 }
 
 export function createDexieVaultAdapter(): VaultStorageAdapter {
-  const db = new HaqGuardDexieDb();
+  const memoryFallback = createMemoryVaultAdapter();
+  if (typeof indexedDB === 'undefined') {
+    return memoryFallback;
+  }
+
+  let db: HaqGuardDexieDb | null = null;
+  try {
+    db = new HaqGuardDexieDb();
+  } catch {
+    return memoryFallback;
+  }
+
+  async function withFallback<T>(
+    runDexie: (activeDb: HaqGuardDexieDb) => Promise<T>,
+    runMemory: () => Promise<T>
+  ): Promise<T> {
+    if (!db) return runMemory();
+    try {
+      return await runDexie(db);
+    } catch {
+      db = null;
+      return runMemory();
+    }
+  }
+
   return {
-    async getAll() {
-      return db.cases.orderBy('updatedAtIso').reverse().toArray();
+    getAll() {
+      return withFallback(
+        (d) => d.cases.orderBy('updatedAtIso').reverse().toArray(),
+        () => memoryFallback.getAll()
+      );
     },
-    async getBySeal(sealCode) {
-      return db.cases.get(sealCode);
+    getBySeal(sealCode) {
+      return withFallback(
+        (d) => d.cases.get(sealCode),
+        () => memoryFallback.getBySeal(sealCode)
+      );
     },
-    async put(record) {
-      await db.cases.put(record);
+    put(record) {
+      return withFallback(
+        async (d) => {
+          await d.cases.put(record);
+        },
+        () => memoryFallback.put(record)
+      );
     },
-    async bulkPut(records) {
-      await db.cases.bulkPut(records);
+    bulkPut(records) {
+      return withFallback(
+        async (d) => {
+          await d.cases.bulkPut(records);
+        },
+        () => memoryFallback.bulkPut(records)
+      );
     },
-    async clear() {
-      await db.cases.clear();
+    clear() {
+      return withFallback(
+        (d) => d.cases.clear(),
+        () => memoryFallback.clear()
+      );
     }
   };
 }

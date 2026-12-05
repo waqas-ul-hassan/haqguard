@@ -114,7 +114,7 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <div className="text-xs font-bold">
                 {isUrdu ? '6 ماہ کا غیر محفوظ نقصان' : '6-Month Unprotected Cliff Loss'}
               </div>
-              <div className="mt-1 text-2xl font-extrabold">
+              <div data-testid="fw-cliff-loss" className="mt-1 text-2xl font-extrabold">
                 <PkrAmount paisa={roi.sixMonthCliffPenaltyPaisa} />
               </div>
             </div>
@@ -123,7 +123,7 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <div className="text-xs font-bold">
                 {isUrdu ? 'بیک اپ سے خالص بچت' : 'Net Break-Even Savings'}
               </div>
-              <div className="mt-1 text-2xl font-extrabold">
+              <div data-testid="fw-net-savings" className="mt-1 text-2xl font-extrabold">
                 <PkrAmount paisa={roi.netBreakEvenSavingsPaisa} />
               </div>
               <div className="mt-1 text-xs font-semibold">
@@ -149,7 +149,10 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
 
           <p className="text-xs hg-muted">
             {isUrdu ? 'قانونی بنیاد: ' : 'Legal Basis: '}
-            <BdiNum>{roi.secondMeter.legalBasis}</BdiNum> —{' '}
+            <BdiNum>
+              {isUrdu ? 'پاور ڈویژن وضاحت (جون 2025) اور CSM 2.8.2' : roi.secondMeter.legalBasis}
+            </BdiNum>{' '}
+            —{' '}
             {isUrdu
               ? 'علیحدہ داخلی راستہ، کچن یا علیحدہ سرکٹ ہونے پر دوسرا میٹر قانونی طور پر جائز ہے۔'
               : 'Permitted for separate entrance, kitchen, or independent household circuit.'}
@@ -180,17 +183,33 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <div className="text-xs opacity-75">
                 {isUrdu ? '1 میٹر کا ماہانہ بل' : 'Single Meter / Month'}
               </div>
-              <div className="mt-1 text-lg font-bold">
-                <PkrAmount paisa={roi.secondMeter.singleMeterMonthlyPaisa} />
+              <div data-testid="roi-single-meter" className="mt-1 text-lg font-bold">
+                <PkrAmount paisa={roi.secondMeter.singleMeterMonthlyPaisa} showDecimals />
               </div>
             </div>
 
             <div className="hg-accent-soft rounded-xl border-2 p-3">
               <div className="text-xs font-semibold">
-                {isUrdu ? '2 قانونی میٹرز (مشترکہ بل)' : 'Two Legal Meters (Total)'}
+                {isUrdu ? (
+                  <>
+                    2 قانونی میٹرز (
+                    <BdiNum>
+                      {roi.secondMeter.meterAUnits}u + {roi.secondMeter.meterBUnits}u
+                    </BdiNum>
+                    )
+                  </>
+                ) : (
+                  <>
+                    Two Legal Meters (
+                    <BdiNum>
+                      {roi.secondMeter.meterAUnits}u + {roi.secondMeter.meterBUnits}u
+                    </BdiNum>
+                    )
+                  </>
+                )}
               </div>
-              <div className="mt-1 text-lg font-extrabold">
-                <PkrAmount paisa={roi.secondMeter.twoMetersMonthlyPaisa} />
+              <div data-testid="roi-two-meters" className="mt-1 text-lg font-extrabold">
+                <PkrAmount paisa={roi.secondMeter.twoMetersMonthlyPaisa} showDecimals />
               </div>
             </div>
           </div>
@@ -202,9 +221,14 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
                 <span>{isUrdu ? 'ماہانہ و سالانہ بچت' : 'Monthly & Annual Savings'}</span>
               </div>
               <div className="text-xl font-extrabold">
-                <PkrAmount paisa={roi.secondMeter.monthlySavingsPaisa} /> /{' '}
-                {isUrdu ? 'ماہ' : 'mo'} (<PkrAmount paisa={roi.secondMeter.annualSavingsPaisa} /> /{' '}
-                {isUrdu ? 'سال' : 'yr'})
+                <span data-testid="roi-monthly-savings">
+                  <PkrAmount paisa={roi.secondMeter.monthlySavingsPaisa} showDecimals />
+                </span>{' '}
+                / {isUrdu ? 'ماہ' : 'mo'} (
+                <span data-testid="roi-annual-savings">
+                  <PkrAmount paisa={roi.secondMeter.annualSavingsPaisa} showDecimals />
+                </span>{' '}
+                / {isUrdu ? 'سال' : 'yr'})
               </div>
             </div>
 
@@ -212,11 +236,13 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <div className="text-xs font-semibold">
                 {isUrdu ? 'لاگت واپسی (Payback)' : 'Payback Period'}
               </div>
-              <div className="text-xl font-extrabold">
+              <div data-testid="roi-payback" className="text-xl font-extrabold">
                 <BdiNum>
                   {roi.secondMeter.paybackMonths !== null
                     ? `${roi.secondMeter.paybackMonths} ${isUrdu ? 'ماہ' : 'months'}`
-                    : 'N/A'}
+                    : isUrdu
+                      ? 'ناممکن'
+                      : 'N/A'}
                 </BdiNum>
               </div>
             </div>

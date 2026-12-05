@@ -17,6 +17,9 @@ export interface WallMeterDisambiguationResult {
   disambiguationKind: RolloverDisambiguationKind;
   rolloverDigits: number | null;
   computedUnits: number | null;
+  rollover5Units: number | null;
+  rollover6Units: number | null;
+  mcoSumUnits: number | null;
   finding: CsmFinding | null;
 }
 
@@ -143,6 +146,20 @@ export function auditWallMeterAndRollover(
   const curr = input.billCurrentReading;
   const wall = input.wallMeterReading;
 
+  const rollover5Units =
+    prev !== undefined && curr !== undefined && curr < prev && prev < 10 ** 5
+      ? 10 ** 5 - prev + curr
+      : null;
+  const rollover6Units =
+    prev !== undefined && curr !== undefined && curr < prev && prev < 10 ** 6
+      ? 10 ** 6 - prev + curr
+      : null;
+  const mcoSumUnits = input.mcoReadings
+    ? input.mcoReadings.oldMeterFinal -
+      input.mcoReadings.oldMeterPrev +
+      (input.mcoReadings.newMeterCurrent - input.mcoReadings.newMeterInitial)
+    : null;
+
   if (wall !== undefined && curr !== undefined && curr > wall + tolerance) {
     const excess = Number((curr - wall).toFixed(1));
     return {
@@ -151,6 +168,9 @@ export function auditWallMeterAndRollover(
       disambiguationKind: 'NONE',
       rolloverDigits: null,
       computedUnits: wall - (prev ?? 0),
+      rollover5Units,
+      rollover6Units,
+      mcoSumUnits,
       finding: {
         ruleId: 'WALL_METER_INFLATION',
         citation: 'NEPRA CSM Ch. 6 Reading Verification',
@@ -165,24 +185,25 @@ export function auditWallMeterAndRollover(
   }
 
   if (prev !== undefined && curr !== undefined && curr < prev) {
-    if (input.mcoReadings) {
-      const { oldMeterPrev, oldMeterFinal, newMeterInitial, newMeterCurrent } = input.mcoReadings;
-      const mcoUnits = (oldMeterFinal - oldMeterPrev) + (newMeterCurrent - newMeterInitial);
-      const matches = Math.abs(mcoUnits - input.billedUnits) <= tolerance;
+    if (input.mcoReadings && mcoSumUnits !== null) {
+      const matches = Math.abs(mcoSumUnits - input.billedUnits) <= tolerance;
       return {
         wallMeterError: false,
         wallMeterExcessUnits: 0,
         disambiguationKind: matches ? 'MCO_VERIFIED' : 'MCO_MISMATCH',
         rolloverDigits: null,
-        computedUnits: mcoUnits,
+        computedUnits: mcoSumUnits,
+        rollover5Units,
+        rollover6Units,
+        mcoSumUnits,
         finding: {
           ruleId: 'CSM_MCO_4_READING_SUM',
           citation: 'NEPRA CSM Mid-Month MCO Rule',
           severity: matches ? 'info' : 'violation',
           titleEn: matches ? 'Mid-Month MCO 4-Reading Sum Verified' : 'Mid-Month MCO Reading Mismatch',
           titleUr: matches ? 'درمیانی ماہ ایم سی او 4 ریڈنگ درست ہے' : 'ایم سی او میٹر تبدیلی ریڈنگ میں فرق',
-          summaryEn: `4-reading MCO sum equals ${mcoUnits} kWh vs billed ${input.billedUnits} kWh.`,
-          summaryUr: `پرانے اور نئے میٹر کی چاروں ریڈنگز کا مجموعہ ${mcoUnits} یونٹ بمقابلہ بل ${input.billedUnits} یونٹ ہے۔`,
+          summaryEn: `4-reading MCO sum equals ${mcoSumUnits} kWh vs billed ${input.billedUnits} kWh.`,
+          summaryUr: `پرانے اور نئے میٹر کی چاروں ریڈنگز کا مجموعہ ${mcoSumUnits} یونٹ بمقابلہ بل ${input.billedUnits} یونٹ ہے۔`,
           estimatedImpactPaisa: 0
         }
       };
@@ -195,6 +216,9 @@ export function auditWallMeterAndRollover(
         disambiguationKind: 'MCO_NEEDS_4_READINGS',
         rolloverDigits: null,
         computedUnits: null,
+        rollover5Units,
+        rollover6Units,
+        mcoSumUnits,
         finding: {
           ruleId: 'CSM_MCO_NEEDS_4_READINGS',
           citation: 'NEPRA CSM Mid-Month MCO Rule',
@@ -219,6 +243,9 @@ export function auditWallMeterAndRollover(
             disambiguationKind: 'ROLLOVER_CONFIRMED',
             rolloverDigits: digits,
             computedUnits: rolloverUnits,
+            rollover5Units,
+            rollover6Units,
+            mcoSumUnits,
             finding: {
               ruleId: 'METER_DIAL_ROLLOVER',
               citation: `NEPRA CSM ${digits}-Digit Rollover Math (10^${digits})`,
@@ -240,6 +267,9 @@ export function auditWallMeterAndRollover(
       disambiguationKind: 'TYPO_OR_INVERSION',
       rolloverDigits: null,
       computedUnits: null,
+      rollover5Units,
+      rollover6Units,
+      mcoSumUnits,
       finding: {
         ruleId: 'READING_TYPO_INVERSION',
         citation: 'NEPRA CSM Ch. 6 Reading Audit',
@@ -259,6 +289,9 @@ export function auditWallMeterAndRollover(
     disambiguationKind: 'NONE',
     rolloverDigits: null,
     computedUnits: null,
+    rollover5Units,
+    rollover6Units,
+    mcoSumUnits,
     finding: null
   };
 }
@@ -513,7 +546,15 @@ export function verifySubsidyUrlOrMessage(input: string): ScamCheckResult {
   let allowlistedHostMatched: string | null = null;
 
   const urlMatches = input.match(/https?:\/\/[^\s<>()]+/gi) ?? [];
-  for (const rawUrl of urlMatches) {
+  const bareUrlInput = input.replace(/https?:\/\/[^\s<>()]+/gi, ' ');
+  const bareDomainMatches =
+    bareUrlInput.match(/(?:^|[\s,(])([a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s<>()]*)/gi) ?? [];
+  const normalizedCandidates = [
+    ...urlMatches,
+    ...bareDomainMatches.map((raw) => `https://${raw.replace(/^[\s,(]+/, '')}`)
+  ];
+
+  for (const rawUrl of normalizedCandidates) {
     const parsed = parseHttpUrlParts(rawUrl);
     if (!parsed) {
       redFlagsEn.push(`Malformed URL detected (${rawUrl}).`);

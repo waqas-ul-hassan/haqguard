@@ -25,6 +25,8 @@ export function HumanApprovalDialog({
   const isUrdu = locale === 'ur';
   const t = I18N_DICTIONARY[locale];
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const previousActiveRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const [confirmedTruthfulness, setConfirmedTruthfulness] = useState(false);
 
   useEffect(() => {
@@ -32,16 +34,25 @@ export function HumanApprovalDialog({
     const shell = mainShellRef.current;
     if (!dialog) return;
 
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
+      previousActiveRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      wasOpenRef.current = true;
       setConfirmedTruthfulness(false);
       if (shell) shell.inert = true;
       if (!dialog.open && typeof dialog.showModal === 'function') {
         dialog.showModal();
       }
-    } else {
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
       if (shell) shell.inert = false;
-      if (dialog.open) {
+      if (dialog.open && typeof dialog.close === 'function') {
         dialog.close();
+      }
+      const prev = previousActiveRef.current;
+      previousActiveRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
       }
     }
 
@@ -53,9 +64,13 @@ export function HumanApprovalDialog({
   return (
     <dialog
       ref={dialogRef}
+      data-testid="human-gate-dialog"
       onCancel={(e) => {
         e.preventDefault();
         onCancel();
+      }}
+      onClose={() => {
+        if (isOpen) onCancel();
       }}
       aria-labelledby="human-gate-title"
       className="hg-surface m-auto w-full max-w-lg rounded-2xl border-2 p-6 shadow-xl backdrop:bg-slate-900/60"
@@ -72,7 +87,7 @@ export function HumanApprovalDialog({
             type="button"
             onClick={onCancel}
             aria-label={t.humanGateCancel}
-            className="hg-surface-alt rounded-lg border p-1.5"
+            className="hg-surface-alt inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border p-2"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -87,7 +102,9 @@ export function HumanApprovalDialog({
           </div>
           <div className="flex justify-between gap-2">
             <span>{isUrdu ? 'حوالہ نمبر:' : 'Reference No.:'}</span>
-            <BdiNum className="font-bold">{audit.input.referenceNumber || 'UNSET'}</BdiNum>
+            <BdiNum className="font-bold">
+              {audit.input.referenceNumber || (isUrdu ? 'درج نہیں' : 'UNSET')}
+            </BdiNum>
           </div>
           <div className="flex justify-between gap-2">
             <span>{isUrdu ? 'شناخت شدہ فرق:' : 'Identified Overcharge:'}</span>
@@ -107,6 +124,7 @@ export function HumanApprovalDialog({
         ) : (
           <label className="hg-accent-soft flex cursor-pointer items-start gap-2.5 rounded-xl border-2 p-3 text-sm font-semibold">
             <input
+              data-testid="human-gate-checkbox"
               type="checkbox"
               checked={confirmedTruthfulness}
               onChange={(e) => setConfirmedTruthfulness(e.target.checked)}
@@ -123,18 +141,20 @@ export function HumanApprovalDialog({
         <div className="flex flex-wrap justify-end gap-2 pt-2">
           <button
             type="button"
+            data-testid="human-gate-cancel"
             onClick={onCancel}
-            className="hg-surface-alt rounded-xl border-2 px-4 py-2 text-sm font-bold"
+            className="hg-surface-alt min-h-[44px] rounded-xl border-2 px-4 py-2 text-sm font-bold"
           >
             {t.humanGateCancel}
           </button>
           <button
             type="button"
+            data-testid="human-gate-confirm"
             disabled={
               busy || !confirmedTruthfulness || audit.complaintGate.complaintLocked
             }
             onClick={() => void onConfirmApprove()}
-            className="hg-accent rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-40"
+            className="hg-accent min-h-[44px] rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-40"
           >
             {busy ? '...' : t.humanGateConfirm}
           </button>

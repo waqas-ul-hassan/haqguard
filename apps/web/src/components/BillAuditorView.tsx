@@ -24,17 +24,44 @@ import {
   Volume2
 } from 'lucide-react';
 import { BILL_PRESETS } from '../lib/presets.js';
-import {
-  isSpeechSynthesisSupported,
-  isVoiceRecognitionSupported,
-  speakAloud,
-  startVoiceNumberCapture
-} from '../lib/speech.js';
+import { speakAloud, startVoiceNumberCapture } from '../lib/speech.js';
 import {
   compressImageFileUnderLimit,
   extractBillViaOptionalVision
 } from '../lib/visionClient.js';
 import { BdiNum, NumericInput, PkrAmount } from './Bdi.js';
+
+function localizeSlabLabel(label: string, isUrdu: boolean): string {
+  if (!isUrdu) return label;
+  return label
+    .replace(/^Protected\s+/, 'پروٹیکٹڈ ')
+    .replace(/^Unprotected\s+/, 'ان پروٹیکٹڈ ')
+    .replace(/^Lifeline\s+/, 'لائف لائن ')
+    .replace(/^ToU Peak\/Off-Peak$/, 'ToU پیک / آف پیک');
+}
+
+function localizeLineItemLabel(label: string, isUrdu: boolean): string {
+  if (!isUrdu) return label;
+  return label
+    .replace(/^Protected\s*/, 'پروٹیکٹڈ ')
+    .replace(/^Unprotected\s*/, 'ان پروٹیکٹڈ ')
+    .replace(/^Lifeline\s*/, 'لائف لائن ')
+    .replace(/^Peak Units$/, 'پیک یونٹس')
+    .replace(/^Off-Peak Units$/, 'آف پیک یونٹس');
+}
+
+function localizeDisambiguationKind(kind: string, isUrdu: boolean): string {
+  if (!isUrdu) return kind;
+  const map: Record<string, string> = {
+    ROLLOVER_CONFIRMED: 'رول اوور تصدیق شدہ',
+    MCO_VERIFIED: 'ایم سی او تصدیق شدہ',
+    MCO_NEEDS_4_READINGS: 'ایم سی او 4 ریڈنگز درکار',
+    MCO_MISMATCH: 'ایم سی او ریڈنگ فرق',
+    TYPO_OR_INVERSION: 'ٹائپو / الٹ ریڈنگ',
+    NONE: 'کوئی نہیں'
+  };
+  return map[kind] ?? kind;
+}
 
 interface BillAuditorViewProps {
   locale: SupportedLocale;
@@ -46,9 +73,11 @@ interface BillAuditorViewProps {
 }
 
 function TraceStatusBadge({
+  stepName,
   status,
   isUrdu
 }: {
+  stepName: string;
   status: TraceStepStatus;
   isUrdu: boolean;
 }) {
@@ -65,22 +94,26 @@ function TraceStatusBadge({
     pass: 'PASS',
     warn: 'WARN',
     flag: 'FLAG',
-    skipped: 'OFFLINE',
+    skipped: 'FALLBACK',
     locked: 'LOCKED',
-    ready: 'READY'
+    ready: 'AWAITING_HUMAN'
   };
 
   const labelsUr: Record<TraceStepStatus, string> = {
     pass: 'درست',
     warn: 'انتباہ',
     flag: 'نشاندہی',
-    skipped: 'آف لائن',
+    skipped: 'آف لائن متبادل',
     locked: 'بند',
-    ready: 'تیار'
+    ready: 'انسانی منظوری درکار'
   };
 
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${styles[status]}`}>
+    <span
+      data-testid={`trace-badge-${stepName}`}
+      data-trace-status={status}
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${styles[status]}`}
+    >
       {status === 'pass' || status === 'ready' ? (
         <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
       ) : status === 'flag' ? (
@@ -111,6 +144,7 @@ export function BillAuditorView({
   const [workerEndpoint, setWorkerEndpoint] = useState('');
   const [byokKey, setByokKey] = useState('');
   const [visionStatus, setVisionStatus] = useState<string | null>(null);
+  const [visionSourceBadge, setVisionSourceBadge] = useState<'manual' | 'worker' | 'byok'>('manual');
   const [visionLoading, setVisionLoading] = useState(false);
   const [voiceListeningField, setVoiceListeningField] = useState<'units' | 'wall' | null>(null);
   const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
@@ -124,6 +158,16 @@ export function BillAuditorView({
   );
   const [fpaText, setFpaText] = useState(String(input.fpaPkrPerUnit));
   const [qtaText, setQtaText] = useState(String(input.qtaPkrPerUnit));
+  const [adjText, setAdjText] = useState(
+    input.adjPaisa !== undefined && input.adjPaisa !== 0 ? String(input.adjPaisa / 100) : '0'
+  );
+  const [historyTexts, setHistoryTexts] = useState<string[]>(() =>
+    Array.from({ length: 6 }, (_, idx) =>
+      input.sixMonthUnitsHistory?.[idx] !== undefined
+        ? String(input.sixMonthUnitsHistory[idx])
+        : ''
+    )
+  );
 
   useEffect(() => {
     const extTotal =
@@ -143,12 +187,16 @@ export function BillAuditorView({
     if ((parseNumericInput(qtaText) ?? 0) !== input.qtaPkrPerUnit) {
       setQtaText(String(input.qtaPkrPerUnit));
     }
+    if ((parseNumericInput(adjText) ?? 0) !== (input.adjPaisa ?? 0) / 100) {
+      setAdjText(String((input.adjPaisa ?? 0) / 100));
+    }
   }, [
     input.billedTotalPaisa,
     input.billedPtvFeePaisa,
     input.billedDetectionOrAveragePaisa,
     input.fpaPkrPerUnit,
-    input.qtaPkrPerUnit
+    input.qtaPkrPerUnit,
+    input.adjPaisa
   ]);
 
   function applyPreset(presetInput: BillAuditInput) {
@@ -160,6 +208,14 @@ export function BillAuditorView({
     setDetectionPkrText(String(presetInput.billedDetectionOrAveragePaisa / 100));
     setFpaText(String(presetInput.fpaPkrPerUnit));
     setQtaText(String(presetInput.qtaPkrPerUnit));
+    setAdjText(String((presetInput.adjPaisa ?? 0) / 100));
+    setHistoryTexts(
+      Array.from({ length: 6 }, (_, idx) =>
+        presetInput.sixMonthUnitsHistory?.[idx] !== undefined
+          ? String(presetInput.sixMonthUnitsHistory[idx])
+          : ''
+      )
+    );
     setVisionStatus(null);
   }
 
@@ -176,6 +232,13 @@ export function BillAuditorView({
         idempotencyKey: `${file.name}-${file.size}`
       });
       setVisionStatus(isUrdu ? outcome.messageUr : outcome.messageEn);
+      setVisionSourceBadge(
+        outcome.source === 'byok_vision'
+          ? 'byok'
+          : outcome.source === 'worker_vision'
+            ? 'worker'
+            : 'manual'
+      );
 
       if (outcome.ok && outcome.extracted) {
         const ext = outcome.extracted;
@@ -199,6 +262,13 @@ export function BillAuditorView({
         applyPreset(next);
         setVisionStatus(isUrdu ? outcome.messageUr : outcome.messageEn);
       }
+    } catch {
+      setVisionSourceBadge('manual');
+      setVisionStatus(
+        isUrdu
+          ? 'تصویر پروسیس نہ ہو سکی — زیرو-اے آئی دستی موڈ فعال ہے۔'
+          : 'Could not process image; Zero-AI manual audit active.'
+      );
     } finally {
       setVisionLoading(false);
     }
@@ -244,7 +314,14 @@ export function BillAuditorView({
     const text = isUrdu
       ? `آپ کی کمپنی ${audit.utilityInfo.nameUr} ہے، یونٹس ${input.billedUnits}، قانونی متوقع بل ${expectedText} ہے۔ شناخت شدہ زائد رقم ${overchargeText} ہے۔`
       : `Utility ${audit.utilityInfo.code}, ${input.billedUnits} units. Legal expected bill under ${NEPRA_DATA.meta.sro} is ${expectedText}. Identified overcharge is ${overchargeText}.`;
-    speakAloud(text, isUrdu ? 'ur-PK' : 'en-US');
+    const ok = speakAloud(text, isUrdu ? 'ur-PK' : 'en-US');
+    if (!ok) {
+      setVoiceFeedback(
+        isUrdu
+          ? 'اس براؤزر میں آواز سے پڑھنے کی سہولت دستیاب نہیں — بل کا مکمل نتیجہ اسکرین پر موجود ہے۔'
+          : 'Read-aloud voice synthesis is unavailable in this browser; your audit verdict is shown on screen.'
+      );
+    }
   }
 
   const expectedPaisa = audit.comparison.expected.totalPayablePaisa;
@@ -272,7 +349,7 @@ export function BillAuditorView({
               key={preset.id}
               type="button"
               onClick={() => applyPreset(preset.input)}
-              className="hg-surface-alt flex flex-col items-start justify-between gap-1 rounded-xl border-2 p-3 text-start transition hover:border-emerald-700"
+              className="hg-surface-alt flex min-h-[44px] flex-col items-start justify-between gap-1 rounded-xl border-2 p-3 text-start transition hover:border-emerald-700"
             >
               <span className="hg-accent-soft rounded-full px-2 py-0.5 text-[11px] font-bold">
                 {isUrdu ? preset.badgeUr : preset.badgeEn}
@@ -291,7 +368,7 @@ export function BillAuditorView({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="hg-accent rounded-full px-3 py-1 text-xs font-bold">
-                <BdiNum>{audit.comparison.expected.slabLabel}</BdiNum>
+                <BdiNum>{localizeSlabLabel(audit.comparison.expected.slabLabel, isUrdu)}</BdiNum>
               </span>
               <span className="hg-surface-alt rounded-full border px-3 py-1 text-xs font-semibold">
                 <BdiNum>{audit.utilityInfo.code}</BdiNum>
@@ -308,11 +385,11 @@ export function BillAuditorView({
 
           <button
             type="button"
+            data-testid="auditor-read-aloud-btn"
             onClick={handleSpeakVerdict}
-            disabled={!isSpeechSynthesisSupported()}
-            className="hg-surface-alt inline-flex items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold disabled:opacity-50"
+            className="hg-surface-alt inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 px-4 py-2 text-sm font-bold"
           >
-            <Volume2 className="h-4 w-4" aria-hidden="true" />
+            <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t.voiceReadAloud}</span>
           </button>
         </div>
@@ -331,9 +408,9 @@ export function BillAuditorView({
             <div className="mt-1 text-2xl font-extrabold">
               <PkrAmount paisa={comparisonBillPaisa} />
             </div>
-            <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-slate-200">
+            <div className="mt-2 h-3 w-full overflow-hidden rounded-full border hg-surface">
               <div
-                className="h-full bg-slate-600 transition-all"
+                className="hg-accent h-full transition-all"
                 style={{ width: `${billedPct}%` }}
               />
             </div>
@@ -344,11 +421,11 @@ export function BillAuditorView({
               {isUrdu ? 'نیپرا قانونی متوقع بل' : 'NEPRA Legal Expected'}
             </div>
             <div className="mt-1 text-2xl font-extrabold">
-              <PkrAmount paisa={expectedPaisa} />
+              <PkrAmount paisa={expectedPaisa} showDecimals />
             </div>
-            <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-emerald-200">
+            <div className="mt-2 h-3 w-full overflow-hidden rounded-full border hg-surface">
               <div
-                className="h-full bg-emerald-700 transition-all"
+                className="hg-accent h-full transition-all"
                 style={{ width: `${expectedPct}%` }}
               />
             </div>
@@ -390,7 +467,7 @@ export function BillAuditorView({
               <button
                 type="button"
                 onClick={() => onNavigateTab('firewall')}
-                className="hg-accent rounded-xl px-4 py-2 text-sm font-bold"
+                className="hg-accent min-h-[44px] rounded-xl px-4 py-2 text-sm font-bold"
               >
                 {isUrdu
                   ? 'ایونٹ بریک ایون اور دوسرا میٹر ROI دیکھیں'
@@ -399,11 +476,22 @@ export function BillAuditorView({
               <button
                 type="button"
                 onClick={() => onNavigateTab('csm')}
-                className="hg-surface rounded-xl border-2 px-4 py-2 text-sm font-bold"
+                className="hg-surface min-h-[44px] rounded-xl border-2 px-4 py-2 text-sm font-bold"
               >
                 {isUrdu
                   ? 'CSM 6.8.2 اقساط آڈیٹر (0% پہلی قسط)'
                   : 'Audit CSM 6.8.2 Installments (0% 1st)'}
+              </button>
+              <button
+                type="button"
+                disabled
+                data-testid="complaint-approval-btn"
+                className="hg-surface min-h-[44px] rounded-xl border-2 px-4 py-2 text-sm font-bold opacity-50 cursor-not-allowed inline-flex items-center gap-1.5"
+              >
+                <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {isUrdu ? 'شکایت بٹن بند ہے' : 'Complaint Approval Locked'}
+                </span>
               </button>
             </div>
           </div>
@@ -418,8 +506,9 @@ export function BillAuditorView({
             {onOpenApprovalGate && (
               <button
                 type="button"
+                data-testid="complaint-approval-btn"
                 onClick={onOpenApprovalGate}
-                className="hg-accent rounded-xl px-4 py-2 text-sm font-bold"
+                className="hg-accent min-h-[44px] rounded-xl px-4 py-2 text-sm font-bold"
               >
                 {isUrdu ? 'انسانی منظوری اور SDO پیکیٹ' : 'Human Approval & SDO Packet'}
               </button>
@@ -454,9 +543,10 @@ export function BillAuditorView({
                     : 'Optional Bill Image Scan (<=350 KB, Zero-AI Fallback)'}
                 </span>
               </span>
-              <label className="hg-accent cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold">
+              <label className="hg-accent inline-flex min-h-[44px] cursor-pointer items-center rounded-lg px-3 py-2 text-xs font-bold">
                 <span>{visionLoading ? '...' : isUrdu ? 'تصویر منتخب کریں' : 'Upload Bill Photo'}</span>
                 <input
+                  data-testid="bill-photo-input"
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   className="sr-only"
@@ -467,25 +557,57 @@ export function BillAuditorView({
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
+                data-testid="worker-endpoint-input"
                 type="url"
                 dir="ltr"
                 value={workerEndpoint}
                 onChange={(e) => setWorkerEndpoint(e.target.value)}
-                placeholder="Optional Worker URL (https://...workers.dev)"
-                className="hg-surface rounded-lg border px-2.5 py-1.5 text-xs"
+                placeholder={
+                  isUrdu
+                    ? 'اختیاری ورکر یو آر ایل (https://...workers.dev)'
+                    : 'Optional Worker URL (https://...workers.dev)'
+                }
+                className="hg-surface min-h-[44px] rounded-lg border px-2.5 py-2 text-xs"
               />
               <input
+                data-testid="byok-key-input"
                 type="password"
                 dir="ltr"
                 value={byokKey}
                 onChange={(e) => setByokKey(e.target.value)}
-                placeholder="Optional BYOK Gemini Key (never saved)"
-                className="hg-surface rounded-lg border px-2.5 py-1.5 text-xs"
+                placeholder={
+                  isUrdu
+                    ? 'اختیاری Gemini API کلید (محفوظ نہیں ہوتی)'
+                    : 'Optional BYOK Gemini Key (never saved)'
+                }
+                className="hg-surface min-h-[44px] rounded-lg border px-2.5 py-2 text-xs"
               />
             </div>
 
             {visionStatus && (
-              <p className="text-xs font-semibold opacity-90">{visionStatus}</p>
+              <div
+                role="status"
+                data-testid="vision-status-panel"
+                className="hg-surface flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-xs font-semibold"
+              >
+                <span
+                  data-testid="vision-status-badge"
+                  className="hg-accent-soft rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                >
+                  {visionSourceBadge === 'worker'
+                    ? isUrdu
+                      ? 'ورکر وژن'
+                      : 'Worker Vision'
+                    : visionSourceBadge === 'byok'
+                      ? isUrdu
+                        ? 'ذاتی کلید وژن'
+                        : 'BYOK Vision'
+                      : isUrdu
+                        ? 'زیرو-اے آئی دستی موڈ'
+                        : 'Zero-AI Manual Fallback'}
+                </span>
+                <span>{visionStatus}</span>
+              </div>
             )}
           </div>
 
@@ -511,6 +633,12 @@ export function BillAuditorView({
               </select>
               <p className="mt-1 text-[11px] hg-muted">
                 {isUrdu ? audit.utilityInfo.noteUr : audit.utilityInfo.noteEn}
+                {audit.utilityInfo.billPortalRef && (
+                  <>
+                    {' '}
+                    (<BdiNum className="font-semibold">{audit.utilityInfo.billPortalRef}</BdiNum>)
+                  </>
+                )}
               </p>
             </div>
 
@@ -529,7 +657,26 @@ export function BillAuditorView({
                 {isUrdu ? 'متوقع لمبائی: ' : 'Expected length: '}
                 <BdiNum>
                   {audit.utilityInfo.refLengthMin}-{audit.utilityInfo.refLengthMax}
-                </BdiNum>
+                </BdiNum>{' '}
+                (
+                {isUrdu ? (
+                  <>
+                    <BdiNum>{input.referenceNumber.length}</BdiNum> ہندسے
+                    {input.referenceNumber.length >= audit.utilityInfo.refLengthMin &&
+                    input.referenceNumber.length <= audit.utilityInfo.refLengthMax
+                      ? ' ✓'
+                      : ''}
+                  </>
+                ) : (
+                  <BdiNum>
+                    {input.referenceNumber.length} digits
+                    {input.referenceNumber.length >= audit.utilityInfo.refLengthMin &&
+                    input.referenceNumber.length <= audit.utilityInfo.refLengthMax
+                      ? ' ✓'
+                      : ''}
+                  </BdiNum>
+                )}
+                )
               </p>
             </div>
           </div>
@@ -541,17 +688,17 @@ export function BillAuditorView({
                 <label htmlFor="units-input" className="text-xs font-bold">
                   {isUrdu ? 'بل یونٹس' : 'Billed Units'}
                 </label>
-                {isVoiceRecognitionSupported() && (
-                  <button
-                    type="button"
-                    onClick={() => handleVoiceCapture('units')}
-                    title={isUrdu ? 'آواز سے بولیں' : 'Voice input'}
-                    className="hg-accent-soft rounded-md border px-1.5 py-0.5 text-[11px] font-bold"
-                  >
-                    <Mic className="inline h-3 w-3" aria-hidden="true" />{' '}
-                    {voiceListeningField === 'units' ? '...' : ''}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-testid="auditor-mic-units"
+                  onClick={() => handleVoiceCapture('units')}
+                  title={isUrdu ? 'آواز سے بولیں' : 'Voice input'}
+                  aria-label={isUrdu ? 'یونٹس کے لیے آواز' : 'Voice input for billed units'}
+                  className="hg-accent-soft inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border px-2 py-1 text-[11px] font-bold"
+                >
+                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  {voiceListeningField === 'units' ? '...' : ''}
+                </button>
               </div>
               <NumericInput
                 id="units-input"
@@ -633,16 +780,17 @@ export function BillAuditorView({
                 <label htmlFor="wall-read-input" className="text-xs font-bold">
                   {isUrdu ? 'دیوار میٹر ریڈنگ' : 'Wall Meter'}
                 </label>
-                {isVoiceRecognitionSupported() && (
-                  <button
-                    type="button"
-                    onClick={() => handleVoiceCapture('wall')}
-                    className="hg-accent-soft rounded-md border px-1.5 py-0.5 text-[11px] font-bold"
-                  >
-                    <Mic className="inline h-3 w-3" aria-hidden="true" />{' '}
-                    {voiceListeningField === 'wall' ? '...' : ''}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-testid="auditor-mic-wall"
+                  onClick={() => handleVoiceCapture('wall')}
+                  title={isUrdu ? 'آواز سے بولیں' : 'Voice input'}
+                  aria-label={isUrdu ? 'دیوار میٹر کے لیے آواز' : 'Voice input for wall meter'}
+                  className="hg-accent-soft inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border px-2 py-1 text-[11px] font-bold"
+                >
+                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  {voiceListeningField === 'wall' ? '...' : ''}
+                </button>
               </div>
               <NumericInput
                 id="wall-read-input"
@@ -659,7 +807,11 @@ export function BillAuditorView({
           </div>
 
           {voiceFeedback && (
-            <p className="hg-accent-soft rounded-lg border px-3 py-2 text-xs font-semibold">
+            <p
+              role="status"
+              data-testid="auditor-voice-toast"
+              className="hg-accent-soft rounded-lg border px-3 py-2 text-xs font-semibold"
+            >
               {voiceFeedback}
             </p>
           )}
@@ -701,7 +853,13 @@ export function BillAuditorView({
 
             <div>
               <label htmlFor="qta-input" className="mb-1 block text-xs font-bold">
-                {isUrdu ? 'QTA (مثلاً -1.9857)' : 'Signed QTA (PKR/u)'}
+                {isUrdu ? (
+                  <>
+                    QTA (مثلاً <BdiNum>-1.9857</BdiNum>)
+                  </>
+                ) : (
+                  'Signed QTA (PKR/u)'
+                )}
               </label>
               <NumericInput
                 id="qta-input"
@@ -716,7 +874,13 @@ export function BillAuditorView({
 
             <div>
               <label htmlFor="ptv-input" className="mb-1 block text-xs font-bold">
-                {isUrdu ? 'PTV فیس (Rs 0 قانون)' : 'Billed PTV Fee (PKR)'}
+                {isUrdu ? (
+                  <>
+                    PTV فیس (<BdiNum>Rs 0</BdiNum> قانون)
+                  </>
+                ) : (
+                  'Billed PTV Fee (PKR)'
+                )}
               </label>
               <NumericInput
                 id="ptv-input"
@@ -747,11 +911,11 @@ export function BillAuditorView({
                 }
                 className="hg-surface w-full rounded-xl border-2 px-3 py-2.5 text-sm font-semibold"
               >
-                <option value="NORMAL">NORMAL</option>
-                <option value="SS">SS (Vacant/Stopped)</option>
-                <option value="MCO">MCO (Meter Changed)</option>
-                <option value="DEFECTIVE">DEFECTIVE</option>
-                <option value="LOCKED">LOCKED</option>
+                <option value="NORMAL">{isUrdu ? 'نارمل (NORMAL)' : 'NORMAL'}</option>
+                <option value="SS">{isUrdu ? 'بند / خالی گھر (SS)' : 'SS (Vacant/Stopped)'}</option>
+                <option value="MCO">{isUrdu ? 'میٹر تبدیلی (MCO)' : 'MCO (Meter Changed)'}</option>
+                <option value="DEFECTIVE">{isUrdu ? 'خراب میٹر (DEFECTIVE)' : 'DEFECTIVE'}</option>
+                <option value="LOCKED">{isUrdu ? 'لاک میٹر (LOCKED)' : 'LOCKED'}</option>
               </select>
             </div>
 
@@ -772,6 +936,51 @@ export function BillAuditorView({
                 }}
               />
             </div>
+
+            <div>
+              <label htmlFor="adj-input" className="mb-1 block text-xs font-bold">
+                {isUrdu ? (
+                  <>
+                    ایڈجسٹمنٹ ADJ (مثلاً <BdiNum>1450-</BdiNum>)
+                  </>
+                ) : (
+                  'Signed ADJ (PKR, e.g. 1450-)'
+                )}
+              </label>
+              <NumericInput
+                id="adj-input"
+                allowSigned
+                value={adjText}
+                onChangeValue={(val) => {
+                  setAdjText(val);
+                  const num = parseNumericInput(val);
+                  onChangeInput({
+                    ...input,
+                    adjPaisa: num !== null ? Math.round(num * 100) : 0
+                  });
+                }}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="phase-select" className="mb-1 block text-xs font-bold">
+                {isUrdu ? 'میٹر فیز' : 'Supply Phase'}
+              </label>
+              <select
+                id="phase-select"
+                value={input.phase}
+                onChange={(e) =>
+                  onChangeInput({
+                    ...input,
+                    phase: Number(e.target.value) === 3 ? 3 : 1
+                  })
+                }
+                className="hg-surface w-full rounded-xl border-2 px-3 py-2.5 text-sm font-semibold"
+              >
+                <option value={1}>{isUrdu ? 'سنگل فیز (1-Phase)' : '1-Phase'}</option>
+                <option value={3}>{isUrdu ? 'تھری فیز (3-Phase)' : '3-Phase'}</option>
+              </select>
+            </div>
           </div>
 
           {/* ToU Peak/Off-Peak Fields when Load >= 5kW */}
@@ -784,9 +993,17 @@ export function BillAuditorView({
                 <NumericInput
                   id="peak-input"
                   value={String(input.peakUnits ?? 0)}
-                  onChangeValue={(val) =>
-                    onChangeInput({ ...input, peakUnits: parseNumericInput(val) ?? 0 })
-                  }
+                  onChangeValue={(val) => {
+                    const nextPeak = parseNumericInput(val) ?? 0;
+                    const currentOffPeak =
+                      input.offPeakUnits ?? Math.max(0, input.billedUnits - (input.peakUnits ?? 0));
+                    onChangeInput({
+                      ...input,
+                      peakUnits: nextPeak,
+                      offPeakUnits: currentOffPeak,
+                      billedUnits: nextPeak + currentOffPeak
+                    });
+                  }}
                 />
               </div>
               <div>
@@ -795,10 +1012,19 @@ export function BillAuditorView({
                 </label>
                 <NumericInput
                   id="offpeak-input"
-                  value={String(input.offPeakUnits ?? input.billedUnits)}
-                  onChangeValue={(val) =>
-                    onChangeInput({ ...input, offPeakUnits: parseNumericInput(val) ?? 0 })
-                  }
+                  value={String(
+                    input.offPeakUnits ?? Math.max(0, input.billedUnits - (input.peakUnits ?? 0))
+                  )}
+                  onChangeValue={(val) => {
+                    const nextOffPeak = parseNumericInput(val) ?? 0;
+                    const currentPeak = input.peakUnits ?? 0;
+                    onChangeInput({
+                      ...input,
+                      peakUnits: currentPeak,
+                      offPeakUnits: nextOffPeak,
+                      billedUnits: currentPeak + nextOffPeak
+                    });
+                  }}
                 />
               </div>
               <div>
@@ -816,89 +1042,217 @@ export function BillAuditorView({
             </div>
           )}
 
-          {/* 4-Reading Mid-Month MCO Drawer */}
+          {/* 3-Way Negative Reading Disambiguator (appears automatically when curr < prev or MCO) */}
           {(input.meterStatusCode === 'MCO' ||
             (input.previousReading !== undefined &&
               input.billCurrentReading !== undefined &&
               input.billCurrentReading < input.previousReading)) && (
-            <div className="hg-surface-alt space-y-2 rounded-xl border p-3">
-              <div className="text-xs font-bold">
-                {isUrdu
-                  ? 'میٹر تبدیلی (MCO) 4 ریڈنگز (اختیاری)'
-                  : 'Mid-Month MCO 4-Reading Audit (Optional)'}
+            <div
+              data-testid="negative-reading-disambiguator"
+              className="hg-surface-alt space-y-3 rounded-xl border-2 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+                <span>
+                  {isUrdu
+                    ? 'منفی ریڈنگ 3-طرفہ جانچ (رول اوور / MCO / ٹائپو)'
+                    : '3-Way Negative Reading Disambiguator (Curr < Prev)'}
+                </span>
+                <BdiNum>{localizeDisambiguationKind(audit.wallCheck.disambiguationKind, isUrdu)}</BdiNum>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <NumericInput
-                  id="mco-old-prev"
-                  ariaLabel="Old Meter Previous"
-                  placeholder="Old Prev"
-                  value={String(input.mcoReadings?.oldMeterPrev ?? '')}
-                  onChangeValue={(val) =>
-                    onChangeInput({
-                      ...input,
-                      mcoReadings: {
-                        oldMeterPrev: parseNumericInput(val) ?? 0,
-                        oldMeterFinal: input.mcoReadings?.oldMeterFinal ?? 0,
-                        newMeterInitial: input.mcoReadings?.newMeterInitial ?? 0,
-                        newMeterCurrent: input.mcoReadings?.newMeterCurrent ?? 0
-                      }
-                    })
-                  }
-                />
-                <NumericInput
-                  id="mco-old-final"
-                  ariaLabel="Old Meter Final"
-                  placeholder="Old Final"
-                  value={String(input.mcoReadings?.oldMeterFinal ?? '')}
-                  onChangeValue={(val) =>
-                    onChangeInput({
-                      ...input,
-                      mcoReadings: {
-                        oldMeterPrev: input.mcoReadings?.oldMeterPrev ?? 0,
-                        oldMeterFinal: parseNumericInput(val) ?? 0,
-                        newMeterInitial: input.mcoReadings?.newMeterInitial ?? 0,
-                        newMeterCurrent: input.mcoReadings?.newMeterCurrent ?? 0
-                      }
-                    })
-                  }
-                />
-                <NumericInput
-                  id="mco-new-init"
-                  ariaLabel="New Meter Initial"
-                  placeholder="New Init"
-                  value={String(input.mcoReadings?.newMeterInitial ?? '')}
-                  onChangeValue={(val) =>
-                    onChangeInput({
-                      ...input,
-                      mcoReadings: {
-                        oldMeterPrev: input.mcoReadings?.oldMeterPrev ?? 0,
-                        oldMeterFinal: input.mcoReadings?.oldMeterFinal ?? 0,
-                        newMeterInitial: parseNumericInput(val) ?? 0,
-                        newMeterCurrent: input.mcoReadings?.newMeterCurrent ?? 0
-                      }
-                    })
-                  }
-                />
-                <NumericInput
-                  id="mco-new-curr"
-                  ariaLabel="New Meter Current"
-                  placeholder="New Curr"
-                  value={String(input.mcoReadings?.newMeterCurrent ?? '')}
-                  onChangeValue={(val) =>
-                    onChangeInput({
-                      ...input,
-                      mcoReadings: {
-                        oldMeterPrev: input.mcoReadings?.oldMeterPrev ?? 0,
-                        oldMeterFinal: input.mcoReadings?.oldMeterFinal ?? 0,
-                        newMeterInitial: input.mcoReadings?.newMeterInitial ?? 0,
-                        newMeterCurrent: parseNumericInput(val) ?? 0
-                      }
-                    })
-                  }
-                />
+
+              {/* (a) Odometer Rollover 10^d */}
+              <div className="hg-surface rounded-lg border p-2.5 text-xs space-y-1">
+                <div className="font-bold">
+                  {isUrdu
+                    ? '(الف) اوڈومیٹر رول اوور حساب (10^d ماڈیولو):'
+                    : '(a) Odometer Rollover (10^d Modulo):'}
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <span>
+                    {isUrdu ? '5 ہندسوں والا' : '5-Digit'} (<BdiNum>10^5</BdiNum>):{' '}
+                    <BdiNum className="font-bold">
+                      {audit.wallCheck.rollover5Units !== null
+                        ? `${audit.wallCheck.rollover5Units} kWh`
+                        : isUrdu
+                          ? 'ناممکن'
+                          : 'N/A'}
+                    </BdiNum>
+                  </span>
+                  <span>
+                    {isUrdu ? '6 ہندسوں والا' : '6-Digit'} (<BdiNum>10^6</BdiNum>):{' '}
+                    <BdiNum className="font-bold">
+                      {audit.wallCheck.rollover6Units !== null
+                        ? `${audit.wallCheck.rollover6Units} kWh`
+                        : isUrdu
+                          ? 'ناممکن'
+                          : 'N/A'}
+                    </BdiNum>
+                  </span>
+                </div>
               </div>
+
+              {/* (b) Mid-Month MCO 4-Reading Sum */}
+              <div className="hg-surface space-y-2 rounded-lg border p-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                  <span>
+                    {isUrdu
+                      ? '(ب) درمیانی ماہ MCO 4 ریڈنگ مجموعہ:'
+                      : '(b) Mid-Month MCO 4-Reading Sum: (oldFinal - prev) + (curr - newInit)'}
+                  </span>
+                  {audit.wallCheck.mcoSumUnits !== null && (
+                    <span className="font-extrabold">
+                      {isUrdu ? 'ایم سی او مجموعہ: ' : 'MCO Sum = '}
+                      <BdiNum>{audit.wallCheck.mcoSumUnits} kWh</BdiNum>
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <NumericInput
+                    id="mco-old-prev"
+                    ariaLabel={isUrdu ? 'پرانے میٹر کی پچھلی ریڈنگ' : 'Old Meter Previous'}
+                    placeholder={isUrdu ? 'پرانی پچھلی' : 'Old Prev'}
+                    value={String(input.mcoReadings?.oldMeterPrev ?? input.previousReading ?? '')}
+                    onChangeValue={(val) =>
+                      onChangeInput({
+                        ...input,
+                        mcoReadings: {
+                          oldMeterPrev: parseNumericInput(val) ?? 0,
+                          oldMeterFinal: input.mcoReadings?.oldMeterFinal ?? 0,
+                          newMeterInitial: input.mcoReadings?.newMeterInitial ?? 0,
+                          newMeterCurrent:
+                            input.mcoReadings?.newMeterCurrent ?? input.billCurrentReading ?? 0
+                        }
+                      })
+                    }
+                  />
+                  <NumericInput
+                    id="mco-old-final"
+                    ariaLabel={isUrdu ? 'پرانے میٹر کی آخری ریڈنگ' : 'Old Meter Final'}
+                    placeholder={isUrdu ? 'پرانی آخری' : 'Old Final'}
+                    value={String(input.mcoReadings?.oldMeterFinal ?? '')}
+                    onChangeValue={(val) =>
+                      onChangeInput({
+                        ...input,
+                        mcoReadings: {
+                          oldMeterPrev:
+                            input.mcoReadings?.oldMeterPrev ?? input.previousReading ?? 0,
+                          oldMeterFinal: parseNumericInput(val) ?? 0,
+                          newMeterInitial: input.mcoReadings?.newMeterInitial ?? 0,
+                          newMeterCurrent:
+                            input.mcoReadings?.newMeterCurrent ?? input.billCurrentReading ?? 0
+                        }
+                      })
+                    }
+                  />
+                  <NumericInput
+                    id="mco-new-init"
+                    ariaLabel={isUrdu ? 'نئے میٹر کی ابتدائی ریڈنگ' : 'New Meter Initial'}
+                    placeholder={isUrdu ? 'نئی ابتدائی' : 'New Init'}
+                    value={String(input.mcoReadings?.newMeterInitial ?? '')}
+                    onChangeValue={(val) =>
+                      onChangeInput({
+                        ...input,
+                        mcoReadings: {
+                          oldMeterPrev:
+                            input.mcoReadings?.oldMeterPrev ?? input.previousReading ?? 0,
+                          oldMeterFinal: input.mcoReadings?.oldMeterFinal ?? 0,
+                          newMeterInitial: parseNumericInput(val) ?? 0,
+                          newMeterCurrent:
+                            input.mcoReadings?.newMeterCurrent ?? input.billCurrentReading ?? 0
+                        }
+                      })
+                    }
+                  />
+                  <NumericInput
+                    id="mco-new-curr"
+                    ariaLabel={isUrdu ? 'نئے میٹر کی موجودہ ریڈنگ' : 'New Meter Current'}
+                    placeholder={isUrdu ? 'نئی موجودہ' : 'New Curr'}
+                    value={String(
+                      input.mcoReadings?.newMeterCurrent ?? input.billCurrentReading ?? ''
+                    )}
+                    onChangeValue={(val) =>
+                      onChangeInput({
+                        ...input,
+                        mcoReadings: {
+                          oldMeterPrev:
+                            input.mcoReadings?.oldMeterPrev ?? input.previousReading ?? 0,
+                          oldMeterFinal: input.mcoReadings?.oldMeterFinal ?? 0,
+                          newMeterInitial: input.mcoReadings?.newMeterInitial ?? 0,
+                          newMeterCurrent: parseNumericInput(val) ?? 0
+                        }
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* (c) Typo Warning */}
+              {audit.wallCheck.disambiguationKind === 'TYPO_OR_INVERSION' && (
+                <div className="hg-danger-soft rounded-lg border p-2.5 text-xs font-bold">
+                  {isUrdu
+                    ? '(ج) ٹائپو انتباہ: موجودہ ریڈنگ پچھلی سے کم ہے اور نہ رول اوور یا MCO سے مطابقت رکھتی ہے۔'
+                    : '(c) Typo Warning: Current reading < Previous reading without 5/6-digit rollover or MCO 4-reading match.'}
+                </div>
+              )}
             </div>
           )}
+
+          {/* 6-Month Protected Lookback Array Inputs */}
+          <div className="hg-surface-alt space-y-2 rounded-xl border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+              <span>
+                {isUrdu
+                  ? '6 ماہ کا پچھلا ریکارڈ (200 یونٹ پروٹیکٹڈ جانچ)'
+                  : '6-Month Units Lookback (M-6 to M-1 — Protected Eligibility)'}
+              </span>
+              {input.sixMonthUnitsHistory &&
+                input.sixMonthUnitsHistory.some(
+                  (u) => u > NEPRA_DATA.tariffs.protected.maxConsecutiveUnits
+                ) && (
+                  <span className="hg-danger-soft rounded-full border px-2 py-0.5 text-[11px] font-bold">
+                    {isUrdu
+                      ? '>200 یونٹ ماہ کی وجہ سے غیر محفوظ'
+                      : 'Prior month >200u -> Flipped to Unprotected'}
+                  </span>
+                )}
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {historyTexts.map((val, idx) => (
+                <NumericInput
+                  key={`hist-${idx}`}
+                  id={`hist-month-${idx}`}
+                  integerOnly
+                  ariaLabel={isUrdu ? `پچھلا مہینہ ${idx + 1} یونٹس` : `Prior Month ${idx + 1} Units`}
+                  placeholder={isUrdu ? `ماہ -${6 - idx}` : `M-${6 - idx}`}
+                  value={val}
+                  onChangeValue={(nextVal) => {
+                    const nextArr = [...historyTexts];
+                    nextArr[idx] = nextVal;
+                    setHistoryTexts(nextArr);
+
+                    const filled = nextArr
+                      .map((item) => parseNumericInput(item))
+                      .filter((n): n is number => n !== null);
+                    if (filled.length === 6) {
+                      const allUnder200 = filled.every(
+                        (u) => u <= NEPRA_DATA.tariffs.protected.maxConsecutiveUnits
+                      );
+                      onChangeInput({
+                        ...input,
+                        sixMonthUnitsHistory: filled,
+                        hasSixMonthProtectedHistory: allUnder200
+                      });
+                    } else {
+                      onChangeInput({
+                        ...input,
+                        sixMonthUnitsHistory: filled.length > 0 ? filled : undefined
+                      });
+                    }
+                  }}
+                />
+              ))}
+            </div>
+          </div>
 
           {/* Policy Checkboxes */}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs font-semibold">
@@ -919,6 +1273,7 @@ export function BillAuditorView({
 
             <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5">
               <input
+                id="filer-checkbox"
                 type="checkbox"
                 checked={input.isFiler}
                 onChange={(e) => onChangeInput({ ...input, isFiler: e.target.checked })}
@@ -958,6 +1313,26 @@ export function BillAuditorView({
               </span>
             </label>
 
+            <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5">
+              <input
+                id="cantonment-checkbox"
+                type="checkbox"
+                checked={input.isCantonment}
+                onChange={(e) => onChangeInput({ ...input, isCantonment: e.target.checked })}
+              />
+              <span>
+                {isUrdu ? (
+                  <>
+                    کنٹونمنٹ علاقہ (KE MUCT = <BdiNum>Rs 0</BdiNum>)
+                  </>
+                ) : (
+                  <>
+                    Cantonment Area (KE MUCT = <BdiNum>Rs 0</BdiNum>)
+                  </>
+                )}
+              </span>
+            </label>
+
             <label className="hg-surface-alt flex items-center gap-2 rounded-lg border p-2.5 sm:col-span-2">
               <input
                 type="checkbox"
@@ -988,17 +1363,28 @@ export function BillAuditorView({
               {audit.trace.map((step: AgentTraceStep, idx: number) => (
                 <li
                   key={step.step}
+                  data-step-id={step.step}
                   className="hg-surface-alt rounded-xl border p-3 space-y-1"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-bold">
                       <BdiNum>{idx + 1}.</BdiNum>{' '}
                       {isUrdu ? step.titleUr : step.titleEn}{' '}
-                      <code className="text-[11px] font-normal opacity-75">
-                        (<BdiNum>{step.step}</BdiNum>)
-                      </code>
+                      {!isUrdu && (
+                        <code className="text-[11px] font-normal opacity-75">
+                          (<BdiNum>{step.step}</BdiNum>)
+                        </code>
+                      )}
                     </span>
-                    <TraceStatusBadge status={step.status} isUrdu={isUrdu} />
+                    <div className="flex items-center gap-2">
+                      <span
+                        data-testid={`trace-ms-${step.step}`}
+                        className="text-[11px] font-semibold opacity-75"
+                      >
+                        <BdiNum>{step.durationMs} ms</BdiNum>
+                      </span>
+                      <TraceStatusBadge stepName={step.step} status={step.status} isUrdu={isUrdu} />
+                    </div>
                   </div>
                   <p className="text-xs opacity-90">
                     {isUrdu ? step.detailUr : step.detailEn}
@@ -1024,7 +1410,7 @@ export function BillAuditorView({
                   {audit.comparison.expected.lineItems.map((item) => (
                     <tr key={item.label}>
                       <td className="py-1.5 font-medium">
-                        {item.label} (<BdiNum>{item.units}</BdiNum> @{' '}
+                        {localizeLineItemLabel(item.label, isUrdu)} (<BdiNum>{item.units}</BdiNum> @{' '}
                         <PkrAmount paisa={item.ratePaisa} showDecimals />)
                       </td>
                       <td className="py-1.5 text-end font-bold">
@@ -1056,37 +1442,61 @@ export function BillAuditorView({
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-1.5">
-                      {isUrdu ? 'الیکٹرسٹی ڈیوٹی (1.5%) + GST (18%)' : 'ED (1.5%) + GST (18%)'}
-                    </td>
+                    <td className="py-1.5">{isUrdu ? 'الیکٹرسٹی ڈیوٹی (1.5%)' : 'Electricity Duty (1.5%)'}</td>
                     <td className="py-1.5 text-end font-semibold">
-                      <PkrAmount
-                        paisa={
-                          audit.comparison.expected.electricityDutyPaisa +
-                          audit.comparison.expected.gstPaisa
-                        }
-                        showDecimals
-                      />
+                      <PkrAmount paisa={audit.comparison.expected.electricityDutyPaisa} showDecimals />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5">{isUrdu ? 'جی ایس ٹی (18%)' : 'GST (18%)'}</td>
+                    <td className="py-1.5 text-end font-semibold">
+                      <PkrAmount paisa={audit.comparison.expected.gstPaisa} showDecimals />
                     </td>
                   </tr>
                   <tr>
                     <td className="py-1.5">
-                      {isUrdu ? 'انکم ٹیکس Sec 235 / MUCT' : 'Sec 235 Tax / KE MUCT'}
+                      {isUrdu ? 'انکم ٹیکس Sec 235 (7.5% / 0%)' : 'Sec 235 Income Tax'}
                     </td>
-                    <td className="py-1.5 text-end font-semibold">
-                      <PkrAmount
-                        paisa={
-                          audit.comparison.expected.sec235IncomeTaxPaisa +
-                          audit.comparison.expected.muctPaisa
-                        }
-                        showDecimals
-                      />
+                    <td data-testid="breakdown-sec235" className="py-1.5 text-end font-semibold">
+                      <PkrAmount paisa={audit.comparison.expected.sec235IncomeTaxPaisa} showDecimals />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5">
+                      {isUrdu ? 'کے الیکٹرک MUCT' : 'K-Electric MUCT'}
+                    </td>
+                    <td data-testid="breakdown-muct" className="py-1.5 text-end font-semibold">
+                      <PkrAmount paisa={audit.comparison.expected.muctPaisa} showDecimals />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5">
+                      {isUrdu ? (
+                        <>
+                          قانونی PTV فیس (منسوخ: <BdiNum>Rs 0</BdiNum>)
+                        </>
+                      ) : (
+                        <>
+                          Legal PTV Fee (Abolished: <BdiNum>Rs 0</BdiNum>)
+                        </>
+                      )}
+                    </td>
+                    <td data-testid="breakdown-ptv" className="py-1.5 text-end font-semibold">
+                      <PkrAmount paisa={audit.comparison.expected.ptvFeePaisa} showDecimals />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5">
+                      {isUrdu ? 'ایڈجسٹمنٹ (ADJ)' : 'Signed ADJ'}
+                    </td>
+                    <td data-testid="breakdown-adj" className="py-1.5 text-end font-semibold">
+                      <PkrAmount paisa={audit.comparison.expected.adjPaisa} showDecimals />
                     </td>
                   </tr>
                   <tr className="font-extrabold">
                     <td className="pt-2">{isUrdu ? 'کل قانونی واجب الادا رقم' : 'Total Legal Payable'}</td>
-                    <td className="pt-2 text-end">
-                      <PkrAmount paisa={audit.comparison.expected.totalPayablePaisa} />
+                    <td data-testid="breakdown-total" className="pt-2 text-end">
+                      <PkrAmount paisa={audit.comparison.expected.totalPayablePaisa} showDecimals />
                     </td>
                   </tr>
                 </tbody>

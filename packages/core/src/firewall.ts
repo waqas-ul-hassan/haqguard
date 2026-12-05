@@ -38,6 +38,8 @@ export interface EventBreakEvenAndRoiResult {
   secondMeter: {
     legalBasis: string;
     combinedMonthlyUnits: number;
+    meterAUnits: number;
+    meterBUnits: number;
     singleMeterMonthlyPaisa: number;
     twoMetersMonthlyPaisa: number;
     monthlySavingsPaisa: number;
@@ -215,6 +217,8 @@ export function evaluateEventBreakEvenAndSecondMeterRoi(
     secondMeter: {
       legalBasis: NEPRA_DATA.meta.secondMeterClarificationRef,
       combinedMonthlyUnits: combinedUnits,
+      meterAUnits,
+      meterBUnits,
       singleMeterMonthlyPaisa: singleMeterBill.totalPayablePaisa,
       twoMetersMonthlyPaisa,
       monthlySavingsPaisa,

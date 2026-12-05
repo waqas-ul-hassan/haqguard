@@ -33,6 +33,8 @@ interface CddShieldViewProps {
   referenceNumber: string;
   sanctionedLoadKw: number;
   isFiler: boolean;
+  initialDailyTemps?: number[];
+  onIcsGenerated?: (icsContent: string) => void;
 }
 
 const DEFAULT_12M_HISTORY = [130, 135, 145, 165, 190, 225, 245, 235, 198, 165, 142, 132];
@@ -42,7 +44,9 @@ export function CddShieldView({
   utility,
   referenceNumber,
   sanctionedLoadKw,
-  isFiler
+  isFiler,
+  initialDailyTemps,
+  onIcsGenerated
 }: CddShieldViewProps) {
   const isUrdu = locale === 'ur';
 
@@ -51,28 +55,46 @@ export function CddShieldView({
   const [historyCsv, setHistoryCsv] = useState(DEFAULT_12M_HISTORY.join(', '));
   const [meterStart, setMeterStart] = useState('4100');
   const [midMonthReading, setMidMonthReading] = useState('4202');
-  const [daysElapsed, setDaysElapsed] = useState('15');
-  const [typicalUnits, setTypicalUnits] = useState('185');
+  const [daysElapsed, setDaysElapsed] = useState('14');
+  const [cliffLoadKw, setCliffLoadKw] = useState(() =>
+    Math.min(4, Math.max(1, Math.round(sanctionedLoadKw)))
+  );
+  const [typicalUnits, setTypicalUnits] = useState(180);
   const [forecast, setForecast] = useState<CityForecastResult>(() =>
-    buildOfflineForecastSeries('lahore', 5, 30)
+    initialDailyTemps && initialDailyTemps.length > 0
+      ? {
+          source: 'open_meteo_live',
+          cityId: 'lahore',
+          dailyAvgTempC: initialDailyTemps,
+          dayLabels: initialDailyTemps.map((_, idx) => `D${idx + 1}`)
+        }
+      : buildOfflineForecastSeries('lahore', 5, 30)
   );
   const [weatherLoading, setWeatherLoading] = useState(false);
 
   const [cutHoursMap, setCutHoursMap] = useState<Record<string, number>>(() => {
     const initial: Record<string, number> = {};
     for (const app of NEPRA_DATA.cddDefaults.appliances) {
-      initial[app.id] = app.id === 'inverter_ac_1_5t' || app.id === 'electric_iron'
-        ? app.defaultCutHoursPerDay
-        : 0;
+      initial[app.id] =
+        app.id === 'inverter_ac_1_5t' || app.id === 'electric_iron'
+          ? app.defaultCutHoursPerDay
+          : 0;
     }
     return initial;
   });
 
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isFirstRenderRef = useRef(true);
 
   useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      if (initialDailyTemps && initialDailyTemps.length > 0) {
+        return;
+      }
+    }
     setForecast(buildOfflineForecastSeries(cityId, monthIndex0, 30));
-  }, [cityId, monthIndex0]);
+  }, [cityId, monthIndex0, initialDailyTemps]);
 
   const parsedHistory = useMemo(() => {
     const nums = historyCsv
@@ -87,7 +109,7 @@ export function CddShieldView({
     [parsedHistory, cityId]
   );
 
-  const elapsedDaysNum = Math.max(1, Math.min(30, Math.round(parseNumericInput(daysElapsed) ?? 15)));
+  const elapsedDaysNum = Math.max(1, Math.min(30, Math.round(parseNumericInput(daysElapsed) ?? 14)));
   const r0 = parseNumericInput(meterStart) ?? 4100;
   const r1 = parseNumericInput(midMonthReading) ?? undefined;
 
@@ -107,17 +129,17 @@ export function CddShieldView({
     [thermalModel, cityId, monthIndex0, forecast.dailyAvgTempC, r0, r1, elapsedDaysNum]
   );
 
-  const typicalUnitsNum = Math.max(100, Math.min(200, Math.round(parseNumericInput(typicalUnits) ?? 185)));
+  const typicalUnitsNum = Math.max(100, Math.min(200, Math.round(typicalUnits)));
   const cliff = useMemo(
     () =>
       computeSixMonthProtectedCliff({
         utility,
-        sanctionedLoadKw,
+        sanctionedLoadKw: cliffLoadKw,
         typicalMonthlyUnits: typicalUnitsNum,
         spikeMonthUnits: Math.max(201, Math.round(prediction.projectedTotalUnits)),
         isFiler
       }),
-    [utility, sanctionedLoadKw, typicalUnitsNum, prediction.projectedTotalUnits, isFiler]
+    [utility, cliffLoadKw, typicalUnitsNum, prediction.projectedTotalUnits, isFiler]
   );
 
   const remainingDays = Math.max(1, 30 - elapsedDaysNum);
@@ -127,7 +149,7 @@ export function CddShieldView({
         projectedUnits: prediction.projectedTotalUnits,
         hasSixMonthProtectedHistory: true,
         utility,
-        sanctionedLoadKw,
+        sanctionedLoadKw: cliffLoadKw,
         isFiler,
         cuts: NEPRA_DATA.cddDefaults.appliances.map((app) => ({
           applianceId: app.id,
@@ -135,12 +157,20 @@ export function CddShieldView({
           daysRemaining: remainingDays
         }))
       }),
-    [prediction.projectedTotalUnits, utility, sanctionedLoadKw, isFiler, cutHoursMap, remainingDays]
+    [prediction.projectedTotalUnits, utility, cliffLoadKw, isFiler, cutHoursMap, remainingDays]
   );
 
   useEffect(() => {
     const canvas = chartCanvasRef.current;
     if (!canvas) return;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext('2d');
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) return;
+
     const baseTemp = NEPRA_DATA.cddDefaults.baseTempC;
     const chart = new Chart(canvas, {
       type: 'line',
@@ -200,19 +230,34 @@ export function CddShieldView({
       utility,
       referenceNumber
     });
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `haqguard-day30-${utility.toLowerCase()}.ics`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    onIcsGenerated?.(ics);
+    if (typeof URL.createObjectURL === 'function') {
+      const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `haqguard-day30-${utility.toLowerCase()}.ics`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
   }
 
   const maxCliffMonthPaisa = Math.max(
     1,
     ...cliff.months.map((m) => m.unprotectedBillPaisa)
   );
+
+  const linearDelta =
+    prediction.naiveLinearUnits !== null
+      ? Number((prediction.projectedTotalUnits - prediction.naiveLinearUnits).toFixed(1))
+      : null;
+
+  const applianceStatus: 'SAFE' | 'CAUTION' | 'DANGER' =
+    applianceSim.projectedAfterUnits <= 198
+      ? 'SAFE'
+      : applianceSim.projectedAfterUnits <= 200
+        ? 'CAUTION'
+        : 'DANGER';
 
   return (
     <div className="space-y-6 text-start">
@@ -233,7 +278,10 @@ export function CddShieldView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="hg-surface-alt rounded-full border px-3 py-1 text-xs font-semibold">
+            <span
+              data-testid="weather-source-badge"
+              className="hg-surface-alt rounded-full border px-3 py-1 text-xs font-semibold"
+            >
               {forecast.source === 'open_meteo_live'
                 ? isUrdu
                   ? 'لائیو Open-Meteo موسم'
@@ -244,8 +292,9 @@ export function CddShieldView({
             </span>
             <button
               type="button"
+              data-testid="sync-weather-btn"
               onClick={() => void handleRefreshWeather()}
-              className="hg-accent inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold"
+              className="hg-accent inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
             >
               <CloudSun className="h-4 w-4" aria-hidden="true" />
               <span>
@@ -289,21 +338,37 @@ export function CddShieldView({
               onChange={(e) => setMonthIndex0(Number(e.target.value))}
               className="hg-surface w-full rounded-xl border-2 px-3 py-2 text-sm font-semibold"
             >
-              {[
-                'Jan',
-                'Feb',
-                'Mar',
-                'Apr',
-                'May',
-                'Jun',
-                'Jul',
-                'Aug',
-                'Sep',
-                'Oct',
-                'Nov',
-                'Dec'
-              ].map((m, idx) => (
-                <option key={m} value={idx}>
+              {(isUrdu
+                ? [
+                    'جنوری',
+                    'فروری',
+                    'مارچ',
+                    'اپریل',
+                    'مئی',
+                    'جون',
+                    'جولائی',
+                    'اگست',
+                    'ستمبر',
+                    'اکتوبر',
+                    'نومبر',
+                    'دسمبر'
+                  ]
+                : [
+                    'Jan',
+                    'Feb',
+                    'Mar',
+                    'Apr',
+                    'May',
+                    'Jun',
+                    'Jul',
+                    'Aug',
+                    'Sep',
+                    'Oct',
+                    'Nov',
+                    'Dec'
+                  ]
+              ).map((m, idx) => (
+                <option key={idx} value={idx}>
                   {m}
                 </option>
               ))}
@@ -346,11 +411,17 @@ export function CddShieldView({
             onChange={(e) => setHistoryCsv(e.target.value)}
             className="num-ltr hg-surface w-full rounded-xl border-2 px-3 py-2 text-sm font-medium"
           />
-          <p className="mt-1 text-xs hg-muted">
+          <p data-testid="thermal-calibration-readout" className="mt-1 text-xs hg-muted">
             <BdiNum>U_base = {thermalModel.uBase} kWh</BdiNum> |{' '}
             <BdiNum>k_heat = {thermalModel.kHeat} kWh/CDD</BdiNum> |{' '}
             {isUrdu ? 'تجویز کردہ میٹر چیک دن: ' : 'Recommended 1-Check Trigger Day: '}
-            <BdiNum>Day {prediction.recommendedCheckDay}</BdiNum>
+            {isUrdu ? (
+              <>
+                دن <BdiNum>{prediction.recommendedCheckDay}</BdiNum>
+              </>
+            ) : (
+              <BdiNum>Day {prediction.recommendedCheckDay}</BdiNum>
+            )}
           </p>
         </div>
 
@@ -373,11 +444,27 @@ export function CddShieldView({
               )}
               <span>{isUrdu ? 'موسمی متوقع یونٹس' : 'Weather-Adjusted Forecast'}</span>
             </div>
-            <div className="mt-1 text-2xl font-extrabold">
-              <BdiNum>{prediction.projectedTotalUnits} kWh</BdiNum>
+            <div data-testid="cdd-projected-total" className="mt-1 text-2xl font-extrabold">
+              {isUrdu ? (
+                <>
+                  <BdiNum>{prediction.projectedTotalUnits}</BdiNum> یونٹ
+                </>
+              ) : (
+                <BdiNum>{prediction.projectedTotalUnits} kWh</BdiNum>
+              )}
             </div>
             <div className="mt-1 text-xs font-bold">
-              <BdiNum>{prediction.protectedRiskLevel}</BdiNum>
+              {isUrdu ? (
+                <span>
+                  {prediction.protectedRiskLevel === 'SAFE'
+                    ? 'محفوظ'
+                    : prediction.protectedRiskLevel === 'CAUTION'
+                      ? 'احتیاط'
+                      : 'خطرہ'}
+                </span>
+              ) : (
+                <BdiNum>{prediction.protectedRiskLevel}</BdiNum>
+              )}
             </div>
           </div>
 
@@ -386,11 +473,29 @@ export function CddShieldView({
               <Gauge className="h-4 w-4" aria-hidden="true" />
               <span>{isUrdu ? 'سادہ لکیری اندازہ' : 'Naive Linear Projection'}</span>
             </div>
-            <div className="mt-1 text-2xl font-bold">
-              <BdiNum>{prediction.naiveLinearUnits ?? '—'} kWh</BdiNum>
+            <div data-testid="cdd-naive-linear" className="mt-1 text-2xl font-bold">
+              {isUrdu ? (
+                <>
+                  <BdiNum>{prediction.naiveLinearUnits ?? '—'}</BdiNum> یونٹ
+                </>
+              ) : (
+                <BdiNum>{prediction.naiveLinearUnits ?? '—'} kWh</BdiNum>
+              )}
             </div>
-            <div className="mt-1 text-xs opacity-75">
-              {isUrdu ? 'موسم کی شدت شامل نہیں' : 'Ignores heatwave CDD surge'}
+            <div data-testid="cdd-linear-delta" className="mt-1 text-xs font-semibold opacity-90">
+              {linearDelta !== null ? (
+                <>
+                  {isUrdu ? 'موسمی بمقابلہ لکیری فرق: ' : 'Weather vs. Linear: '}
+                  <BdiNum>
+                    {linearDelta >= 0 ? `+${linearDelta}` : linearDelta}
+                  </BdiNum>{' '}
+                  {isUrdu ? 'یونٹ' : 'kWh'}
+                </>
+              ) : isUrdu ? (
+                'موسم کی شدت شامل نہیں'
+              ) : (
+                'Ignores heatwave CDD surge'
+              )}
             </div>
           </div>
 
@@ -414,23 +519,30 @@ export function CddShieldView({
                 {isUrdu ? '30ویں دن کا ریمائنڈر' : 'Day-30 Power Smart Lock'}
               </div>
               <div className="mt-1 text-sm font-bold">
-                <BdiNum>{remainingDays} days left</BdiNum>
+                {isUrdu ? (
+                  <>
+                    <BdiNum>{remainingDays}</BdiNum> دن باقی
+                  </>
+                ) : (
+                  <BdiNum>{remainingDays} days left</BdiNum>
+                )}
               </div>
             </div>
             <button
               type="button"
+              data-testid="download-ics-btn"
               onClick={handleDownloadIcs}
-              className="hg-accent mt-2 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold"
+              className="hg-accent mt-2 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold"
             >
               <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isUrdu ? '.ics کیلنڈر ڈاؤن لوڈ' : 'Download .ics Reminder'}</span>
+              <span>{isUrdu ? '.ICS کیلنڈر ڈاؤن لوڈ' : '.ICS Reminder'}</span>
             </button>
           </div>
         </div>
 
-        {/* Chart.js Temperature Profile */}
+        {/* Chart.js Temperature Profile inside explicit relative fixed-height container */}
         <div className="hg-surface-alt rounded-xl border p-3">
-          <div className="h-48 w-full">
+          <div data-testid="cdd-chart-container" className="relative h-48 w-full">
             <canvas ref={chartCanvasRef} />
           </div>
         </div>
@@ -440,45 +552,91 @@ export function CddShieldView({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* 6-Month Protected-Loss Penalty SVG Chart */}
         <section className="hg-surface space-y-4 rounded-2xl border-2 p-5 shadow-sm lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-1">
+            <h3 className="text-lg font-bold">
+              {isUrdu
+                ? '6 ماہ پروٹیکٹڈ نقصان چارٹ (200 بمقابلہ 201 یونٹ)'
+                : '6-Month Protected-Loss Penalty SVG (200 vs 201 Units)'}
+            </h3>
+            <p className="text-xs hg-muted">
+              {isUrdu
+                ? 'صرف 1 زائد یونٹ 6 مسلسل مہینوں تک پروٹیکٹڈ سبسڈی ختم کر دیتا ہے۔'
+                : 'Crossing 200 -> 201 units strips Protected status for 6 consecutive months under NEPRA S.R.O. 279.'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <h3 className="text-lg font-bold">
-                {isUrdu
-                  ? '6 ماہ پروٹیکٹڈ نقصان چارٹ (200 بمقابلہ 201 یونٹ)'
-                  : '6-Month Protected-Loss Penalty SVG (200 vs 201 Units)'}
-              </h3>
-              <p className="text-xs hg-muted">
-                {isUrdu
-                  ? 'صرف 1 زائد یونٹ 6 مسلسل مہینوں تک پروٹیکٹڈ سبسڈی ختم کر دیتا ہے۔'
-                  : 'Crossing 200 -> 201 units strips Protected status for 6 consecutive months under NEPRA S.R.O. 279.'}
-              </p>
-            </div>
-            <div className="w-28">
-              <label htmlFor="typical-units-input" className="block text-[11px] font-bold">
-                {isUrdu ? 'اوسط ماہانہ یونٹ' : 'Typical Mo Units'}
+              <label htmlFor="cliff-load-select" className="mb-1 block text-xs font-bold">
+                {isUrdu ? 'منظور شدہ لوڈ (1-4 kW)' : 'Sanctioned Load (1–4 kW)'}
               </label>
-              <NumericInput
-                id="typical-units-input"
-                integerOnly
-                value={typicalUnits}
-                onChangeValue={setTypicalUnits}
+              <select
+                id="cliff-load-select"
+                value={cliffLoadKw}
+                onChange={(e) => setCliffLoadKw(Number(e.target.value))}
+                className="hg-surface w-full rounded-xl border-2 px-3 py-2 text-sm font-semibold"
+              >
+                <option value={1}>1 kW</option>
+                <option value={2}>2 kW</option>
+                <option value={3}>3 kW</option>
+                <option value={4}>4 kW</option>
+              </select>
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between text-xs font-bold">
+                <label htmlFor="cliff-recovery-slider">
+                  {isUrdu ? 'بحالی ماہانہ یونٹ (100-200u)' : 'Recovery Usage (100–200u)'}
+                </label>
+                {isUrdu ? (
+                  <span>
+                    <BdiNum>{typicalUnitsNum}</BdiNum> یونٹ/ماہ
+                  </span>
+                ) : (
+                  <BdiNum>{typicalUnitsNum} u/mo</BdiNum>
+                )}
+              </div>
+              <input
+                id="cliff-recovery-slider"
+                type="range"
+                min="100"
+                max="200"
+                step="5"
+                value={typicalUnitsNum}
+                onChange={(e) => setTypicalUnits(Number(e.target.value))}
+                className="w-full accent-emerald-700"
               />
             </div>
           </div>
 
-          <div className="hg-danger-soft rounded-xl border-2 p-3 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-bold">
-              {isUrdu ? 'کل 6 ماہ کا اضافی نقصان:' : 'Total 6-Month Penalty:'}
-            </span>
-            <span className="text-xl font-extrabold">
-              <PkrAmount paisa={cliff.totalPenaltyPaisa} />
-            </span>
+          <div className="hg-danger-soft rounded-xl border-2 p-3 space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold">
+                {isUrdu
+                  ? 'بنیادی ٹیرف + فکسڈ + 18% GST نقصان:'
+                  : 'Core Tariff + Fixed + 18% GST Loss:'}
+              </span>
+              <span data-testid="cliff-base-gst-penalty" className="text-xl font-extrabold">
+                <PkrAmount paisa={cliff.tariffAndGstPenaltyPaisa} />
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold opacity-90">
+              <span>
+                {isUrdu
+                  ? 'مکمل بل فرق (مع FC سرچارج و 1.5% ED):'
+                  : 'Full Bill Penalty (incl. FC Surcharge & 1.5% ED):'}
+              </span>
+              <span data-testid="cliff-total-penalty">
+                <PkrAmount paisa={cliff.totalPenaltyPaisa} />
+              </span>
+            </div>
           </div>
 
           {/* Crisp Inline SVG Comparison Chart */}
           <svg
+            data-testid="cliff-svg"
             viewBox="0 0 540 220"
-            className="w-full rounded-xl border bg-white p-2"
+            className="hg-cliff-svg w-full rounded-xl border bg-white p-2"
             role="img"
             aria-label="6-Month Protected Loss Penalty Chart"
           >
@@ -528,22 +686,46 @@ export function CddShieldView({
             })}
             <rect x="24" y="8" width="12" height="12" rx="2" fill="#065f46" />
             <text x="42" y="18" fontSize="11" fontWeight="600" fill="#0f172a">
-              Protected (&lt;=200u)
+              {isUrdu ? 'محفوظ (<=200 یونٹ)' : 'Protected (<=200u)'}
             </text>
             <rect x="180" y="8" width="12" height="12" rx="2" fill="#b91c1c" />
             <text x="198" y="18" fontSize="11" fontWeight="600" fill="#0f172a">
-              Unprotected Cliff Lost (+Rs/mo)
+              {isUrdu ? 'غیر محفوظ نقصان (+Rs/ماہ)' : 'Unprotected Cliff Lost (+Rs/mo)'}
             </text>
           </svg>
         </section>
 
         {/* Pakistani Appliance Cut Simulator */}
         <section className="hg-surface space-y-4 rounded-2xl border-2 p-5 shadow-sm lg:col-span-6">
-          <div className="flex items-center gap-2">
-            <Zap className="h-5 w-5" aria-hidden="true" />
-            <h3 className="text-lg font-bold">
-              {isUrdu ? 'پاکستانی آلات بجلی بچت سمیولیٹر' : 'Pakistani Appliance Cut Simulator'}
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="h-5 w-5" aria-hidden="true" />
+              <h3 className="text-lg font-bold">
+                {isUrdu ? 'پاکستانی آلات بجلی بچت سمیولیٹر' : 'Pakistani Appliance Cut Simulator'}
+              </h3>
+            </div>
+            <span
+              data-testid="appliance-status-pill"
+              className={`rounded-full border px-3 py-0.5 text-xs font-extrabold ${
+                applianceStatus === 'SAFE'
+                  ? 'hg-accent-soft'
+                  : applianceStatus === 'CAUTION'
+                    ? 'hg-warn-soft'
+                    : 'hg-danger-soft'
+              }`}
+            >
+              {isUrdu ? (
+                <span>
+                  {applianceStatus === 'SAFE'
+                    ? 'محفوظ'
+                    : applianceStatus === 'CAUTION'
+                      ? 'احتیاط'
+                      : 'خطرہ'}
+                </span>
+              ) : (
+                <BdiNum>{applianceStatus}</BdiNum>
+              )}
+            </span>
           </div>
 
           <div className="space-y-2.5">
@@ -558,11 +740,18 @@ export function CddShieldView({
                     <span>
                       {isUrdu ? app.nameUr : app.nameEn} (<BdiNum>{app.watts}W</BdiNum>)
                     </span>
-                    <BdiNum>
-                      -{hours}h/day (-{itemSaved} kWh)
-                    </BdiNum>
+                    {isUrdu ? (
+                      <span>
+                        <BdiNum>-{hours}</BdiNum> گھنٹے/دن (<BdiNum>-{itemSaved}</BdiNum> یونٹ)
+                      </span>
+                    ) : (
+                      <BdiNum>
+                        -{hours}h/day (-{itemSaved} kWh)
+                      </BdiNum>
+                    )}
                   </div>
                   <input
+                    data-testid={`appliance-slider-${app.id}`}
                     type="range"
                     min="0"
                     max="8"
@@ -584,15 +773,26 @@ export function CddShieldView({
 
           <div
             className={`rounded-xl border-2 p-4 space-y-1 ${
-              applianceSim.savedProtectedCliff ? 'hg-accent-soft' : 'hg-surface-alt'
+              applianceStatus === 'SAFE' ? 'hg-accent-soft' : 'hg-surface-alt'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
               <span>{isUrdu ? 'بچت کے بعد متوقع یونٹ:' : 'Projected Units After Cuts:'}</span>
-              <BdiNum>
-                {applianceSim.projectedBeforeUnits} -&gt; {applianceSim.projectedAfterUnits} kWh (-
-                {applianceSim.totalSavedKwh} kWh)
-              </BdiNum>
+              <span data-testid="appliance-projected-after">
+                {isUrdu ? (
+                  <>
+                    <BdiNum>
+                      {applianceSim.projectedBeforeUnits} -&gt; {applianceSim.projectedAfterUnits}
+                    </BdiNum>{' '}
+                    یونٹ (<BdiNum>-{applianceSim.totalSavedKwh}</BdiNum> یونٹ)
+                  </>
+                ) : (
+                  <BdiNum>
+                    {applianceSim.projectedBeforeUnits} -&gt; {applianceSim.projectedAfterUnits} kWh (-
+                    {applianceSim.totalSavedKwh} kWh)
+                  </BdiNum>
+                )}
+              </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <span>{isUrdu ? 'ماہانہ براہِ راست بچت:' : 'Monthly Bill Savings:'}</span>

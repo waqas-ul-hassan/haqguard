@@ -208,11 +208,13 @@ export const BillAuditInputSchema = z.object({
   wallMeterReading: z.number().nonnegative().optional(),
   mcoReadings: McoReadingsSchema.optional(),
   hasSixMonthProtectedHistory: z.boolean().default(false),
+  sixMonthUnitsHistory: z.array(z.number().nonnegative()).max(6).optional(),
   twelveMonthMaxUnits: z.number().nonnegative().optional(),
   isFiler: z.boolean().default(true),
   isCantonment: z.boolean().default(false),
   fpaPkrPerUnit: z.number().default(0),
   qtaPkrPerUnit: z.number().default(0),
+  adjPaisa: z.number().int().optional(),
   billedTotalPaisa: z.number().int().nonnegative().optional(),
   billedPtvFeePaisa: z.number().int().nonnegative().default(0),
   billedMuctPaisa: z.number().int().nonnegative().optional(),
@@ -259,6 +261,7 @@ export type TraceStepStatus = 'pass' | 'warn' | 'flag' | 'skipped' | 'locked' | 
 export interface AgentTraceStep {
   step: TraceStepName;
   status: TraceStepStatus;
+  durationMs: number;
   titleEn: string;
   titleUr: string;
   detailEn: string;

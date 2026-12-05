@@ -38,6 +38,11 @@ export function parseNumericInput(input: string): number | null {
   if (!normalized) {
     return null;
   }
+  const trailingMinus = normalized.match(/^(\d+(?:\.\d+)?)-$/);
+  if (trailingMinus && trailingMinus[1] !== undefined) {
+    const value = -Number(trailingMinus[1]);
+    return Number.isFinite(value) ? value : null;
+  }
   const match = normalized.match(/^-?\d+(?:\.\d+)?$/);
   if (!match) {
     return null;
@@ -166,8 +171,17 @@ const MULTIPLIERS: Readonly<Record<string, number>> = {
   لاکھ: 100000
 };
 
+const FRACTIONAL_PREFIXES: Readonly<Record<string, number>> = {
+  dedh: 1.5,
+  ڈیڑھ: 1.5,
+  dhai: 2.5,
+  ڈھائی: 2.5,
+  sawa: 1.25,
+  سوا: 1.25
+};
+
 /**
- * Parses numeric digits or spoken Urdu / Roman-Urdu / English numbers (e.g. "do sau aath" -> 208).
+ * Parses numeric digits or spoken Urdu / Roman-Urdu / English numbers (e.g. "do sau aath" -> 208, "dedh sau" -> 150, "2 سو 8" -> 208).
  */
 export function parseSpokenUrduNumber(transcript: string): number | null {
   const ascii = toAsciiDigits(transcript).toLowerCase();
@@ -175,9 +189,9 @@ export function parseSpokenUrduNumber(transcript: string): number | null {
     return null;
   }
 
-  const directDigitsMatch = ascii.match(/(?:^|\s)(-?\d+(?:\.\d+)?)(?:\s|$)/);
-  if (directDigitsMatch && directDigitsMatch[1] !== undefined) {
-    const num = Number(directDigitsMatch[1]);
+  // Only short-circuit when the entire trimmed string is a plain standalone number
+  if (/^-?\d+(?:\.\d+)?$/.test(ascii)) {
+    const num = Number(ascii);
     if (Number.isFinite(num)) {
       return num;
     }
@@ -193,6 +207,18 @@ export function parseSpokenUrduNumber(transcript: string): number | null {
   let matchedAny = false;
 
   for (const token of tokens) {
+    if (token in FRACTIONAL_PREFIXES) {
+      current += FRACTIONAL_PREFIXES[token]!;
+      matchedAny = true;
+      continue;
+    }
+
+    if (token === 'sadhe' || token === 'saadhe' || token === 'ساڑھے') {
+      current += 0.5;
+      matchedAny = true;
+      continue;
+    }
+
     if (token in NUMBER_WORDS) {
       current += NUMBER_WORDS[token]!;
       matchedAny = true;
@@ -212,13 +238,13 @@ export function parseSpokenUrduNumber(transcript: string): number | null {
     }
 
     const numericToken = Number(token);
-    if (/^\d+$/.test(token) && Number.isFinite(numericToken)) {
+    if (/^\d+(?:\.\d+)?$/.test(token) && Number.isFinite(numericToken)) {
       current += numericToken;
       matchedAny = true;
     }
   }
 
-  return matchedAny ? total + current : null;
+  return matchedAny ? Math.round((total + current) * 1000) / 1000 : null;
 }
 
 /**
