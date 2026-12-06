@@ -404,18 +404,24 @@ export const SECOND_METER_REGULATION = Object.freeze({
       clause: 'CSM 2.8.2(a)(iv)',
       titleEn: 'Separate Entrance',
       titleUr: 'علیحدہ داخلی راستہ'
+    }),
+    Object.freeze({
+      id: 'affidavit_stamp_50',
+      clause: 'CSM 2.8.2(a)(v)',
+      titleEn: `${formatPaisaAsPkr(NEPRA_DATA.csmRules.secondMeter.affidavitStampDutyPaisa)} Stamp Paper Affidavit`,
+      titleUr: `${NEPRA_DATA.csmRules.secondMeter.affidavitStampDutyPaisa / 100} روپے اسٹامپ پیپر حلف نامہ`
     })
   ]),
-  affidavitStampDutyPaisa: 5_000,
-  affidavitRequirementEn: 'Rs 50 non-judicial stamp paper affidavit confirming independent portion & circuit.',
-  affidavitRequirementUr: 'علیحدہ حصے اور سرکٹ کی تصدیق کے لیے 50 روپے کا اسٹامپ پیپر حلف نامہ۔',
+  affidavitStampDutyPaisa: NEPRA_DATA.csmRules.secondMeter.affidavitStampDutyPaisa,
+  affidavitRequirementEn: `${formatPaisaAsPkr(NEPRA_DATA.csmRules.secondMeter.affidavitStampDutyPaisa)} non-judicial stamp paper affidavit confirming independent portion & circuit.`,
+  affidavitRequirementUr: `علیحدہ حصے اور سرکٹ کی تصدیق کے لیے ${NEPRA_DATA.csmRules.secondMeter.affidavitStampDutyPaisa / 100} روپے کا اسٹامپ پیپر حلف نامہ۔`,
   touExceptionClause: 'CSM 2.8.2(b)',
   touExceptionMinKw: NEPRA_DATA.tariffs.tou.minSanctionedLoadKw,
   touExceptionEn: `CSM 2.8.2(b): ToU (>= ${NEPRA_DATA.tariffs.tou.minSanctionedLoadKw} kW) connections follow separate ToU metering exception rules.`,
   touExceptionUr: `شق 2.8.2(b): ${NEPRA_DATA.tariffs.tou.minSanctionedLoadKw} کلو واٹ یا زائد ToU کنکشن پر علیحدہ استثنیٰ لاگو ہوتا ہے۔`,
   urgentFeesPaisa: Object.freeze({
-    singlePhase: 1_500_000,
-    threePhase: 3_000_000
+    singlePhase: NEPRA_DATA.csmRules.secondMeter.urgentFeesPaisa.singlePhase,
+    threePhase: NEPRA_DATA.csmRules.secondMeter.urgentFeesPaisa.threePhase
   })
 });
 

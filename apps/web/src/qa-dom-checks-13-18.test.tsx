@@ -141,14 +141,14 @@ describe('Live DOM Verification of Checks #13–#18 (@haqguard/web)', () => {
     expect(bdis.some((b) => b.getAttribute('dir') === 'ltr' && b.textContent?.includes(NEPRA_DATA.meta.sro))).toBe(true);
     expect(bdis.some((b) => b.getAttribute('dir') === 'ltr' && b.textContent?.includes('Rs '))).toBe(true);
 
-    // Unlock approval packet via modal and verify Ref No 14318 + Seal are inside <bdi dir="ltr">
+    // Unlock approval packet directly and verify Ref No 14318 is inside <bdi dir="ltr">
     const openGateBtn = container.querySelector('[data-testid="complaint-approval-btn"]') as HTMLButtonElement;
     await act(async () => {
       openGateBtn.click();
     });
-    const dialogBdis = Array.from(document.querySelectorAll('dialog bdi'));
+    const vaultBdis = Array.from(container.querySelectorAll('bdi'));
     expect(
-      dialogBdis.some((b) => b.getAttribute('dir') === 'ltr' && b.textContent === '14318')
+      vaultBdis.some((b) => b.getAttribute('dir') === 'ltr' && b.textContent?.includes('14318'))
     ).toBe(true);
   });
 
@@ -175,6 +175,12 @@ describe('Live DOM Verification of Checks #13–#18 (@haqguard/web)', () => {
     for (const card of cards) {
       expect(card).not.toBeNull();
     }
+
+    // Deduplicated helpline renders cleanly as 118 / 8118 / 8119 inside <bdi dir="ltr">
+    expect(cards[0]?.textContent).toContain('118 / 8118 / 8119');
+    expect(cards[0]?.textContent).not.toContain('8118 / 118 / 8118');
+    const card1Bdis = Array.from(cards[0]?.querySelectorAll('bdi[dir="ltr"]') ?? []);
+    expect(card1Bdis.some((b) => b.textContent?.trim() === '118 / 8118 / 8119')).toBe(true);
 
     // All primary Parent Mode action buttons & steppers carry min-h-[60px]
     for (const testId of [
@@ -349,19 +355,9 @@ describe('Live DOM Verification of Checks #13–#18 (@haqguard/web)', () => {
     expect(INDEX_CSS).toContain('opacity: 1 !important;');
     expect(INDEX_CSS).toContain('border-width: 2px !important;');
 
-    // Complete Approval Gate to inspect Integrity Seal SVG in Vault tab under Sunlight mode
+    // Complete Approval Gate directly to inspect Integrity Seal SVG in Vault tab under Sunlight mode
     await act(async () => {
       (container.querySelector('[data-testid="complaint-approval-btn"]') as HTMLButtonElement).click();
-    });
-    const modalCheckbox = document.querySelector('dialog input[type="checkbox"]') as HTMLInputElement;
-    await act(async () => {
-      modalCheckbox.click();
-    });
-    const confirmBtn = Array.from(document.querySelectorAll('dialog button')).find((b) =>
-      b.textContent?.includes('Confirm')
-    ) as HTMLButtonElement;
-    await act(async () => {
-      confirmBtn.click();
     });
 
     const sealSvg = container.querySelector('[data-testid="integrity-seal-svg"]');

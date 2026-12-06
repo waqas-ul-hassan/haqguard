@@ -66,6 +66,33 @@ describe('Wave 2 Shell Streamlining & Hero CTAs (@haqguard/web)', () => {
       sunlightBtn.click();
     });
     expect(document.documentElement.getAttribute('data-contrast')).toBe('sunlight');
+
+    // Guided progress rail is capped at z-20 and tour step transition resets approval dialog
+    const rail = container.querySelector('[data-testid="guided-progress-rail"]');
+    expect(rail?.className).toContain('z-20');
+
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal = function () {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.removeAttribute('open');
+    };
+    try {
+      await act(async () => {
+        (container.querySelector('[data-testid="complaint-approval-btn"]') as HTMLButtonElement).click();
+      });
+      expect(document.querySelector('[data-testid="human-gate-dialog"]')).toBeNull();
+
+      await act(async () => {
+        tourBtn.click();
+      });
+      expect(document.querySelector('[data-testid="human-gate-dialog"]')).toBeNull();
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+    }
   });
 
   it('wires HeroBanner CTAs to focus Bill Audit (#units-input) and navigate to CDD Predictor (#cdd-city) in EN & UR', async () => {

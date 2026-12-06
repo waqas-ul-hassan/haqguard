@@ -31,12 +31,12 @@ import { CsmToolsView } from './components/CsmToolsView.js';
 import { DevicePreviewShell } from './components/DevicePreviewShell.js';
 import { EventFirewallView } from './components/EventFirewallView.js';
 import { HeroBanner } from './components/HeroBanner.js';
-import { HumanApprovalDialog } from './components/HumanApprovalDialog.js';
 import { JudgeTourBanner } from './components/JudgeTourBanner.js';
 import { ParentModeView } from './components/ParentModeView.js';
 import { VaultAndPacketView } from './components/VaultAndPacketView.js';
 import type { StampedMeterProof } from './lib/photoStamper.js';
 import { BILL_PRESETS } from './lib/presets.js';
+import { clearSessionByokKey } from './lib/visionClient.js';
 import {
   createDexieVaultAdapter,
   createVaultService,
@@ -56,7 +56,6 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
 
   const [stampedPhoto, setStampedPhoto] = useState<StampedMeterProof | null>(null);
   const [approvedSealCode, setApprovedSealCode] = useState<string | null>(null);
-  const [approvalDialogOpen, setApprovalDialogOpen] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
 
   const [vaultCases, setVaultCases] = useState<VaultCaseRecord[]>([]);
@@ -96,8 +95,21 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
   }, [vaultService]);
 
   useEffect(() => {
+  }, [activeTab]);
+
+  useEffect(() => {
     void refreshVault();
   }, [refreshVault]);
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      clearSessionByokKey();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -174,7 +186,7 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
 
   function handleOpenApprovalGate() {
     if (audit.complaintGate.complaintLocked) return;
-    setApprovalDialogOpen(true);
+    void handleConfirmApproval();
   }
 
   async function handleConfirmApproval() {
@@ -189,7 +201,6 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
         stampedPhotoDataUrl: stampedPhoto?.pngDataUrl
       });
       setApprovedSealCode(prelimAudit.sealCode);
-      setApprovalDialogOpen(false);
       setActiveTab('vault');
       await refreshVault();
     } finally {
@@ -217,10 +228,10 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
   }
 
   async function handleClearAndExit() {
+    clearSessionByokKey();
     await vaultService.clearAndWipeAll();
     setStampedPhoto(null);
     setApprovedSealCode(null);
-    setApprovalDialogOpen(false);
     setParentMode(false);
     setTourStep(null);
     setToolsMenuOpen(false);
@@ -452,8 +463,7 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
               onClose={() => {
                 setTourStep(null);
                 setParentMode(false);
-                setApprovalDialogOpen(false);
-              }}
+                          }}
             />
           )}
 
@@ -480,7 +490,7 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
               <div
                 aria-label={t.guidedStepsAriaLabel}
                 data-testid="guided-progress-rail"
-                className="hg-surface relative grid grid-cols-3 rounded-2xl border-2 p-1.5 shadow-sm"
+                className="hg-surface relative z-20 grid grid-cols-3 rounded-2xl border-2 p-1.5 shadow-sm"
               >
                 <div
                   aria-hidden="true"
@@ -602,17 +612,6 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
           </footer>
         </div>
       </div>
-
-      {/* Native <dialog> Human Approval Gate */}
-      <HumanApprovalDialog
-        isOpen={approvalDialogOpen}
-        locale={locale}
-        audit={audit}
-        mainShellRef={mainShellRef}
-        busy={approvalBusy}
-        onCancel={() => setApprovalDialogOpen(false)}
-        onConfirmApprove={handleConfirmApproval}
-      />
     </>
   );
 }

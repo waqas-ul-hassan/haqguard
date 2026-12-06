@@ -128,15 +128,50 @@ export function triggerSpeechUnsupportedFallback(
   return message;
 }
 
-function selectVoiceForLang(
+export type SpeechFallbackLang = 'ur-PK' | 'ur' | 'en-US';
+
+export interface VoiceFallbackSelection {
+  voice: SpeechSynthesisVoice | undefined;
+  effectiveLang: SpeechFallbackLang;
+}
+
+export function selectVoiceWithFallback(
   voices: SpeechSynthesisVoice[],
   lang: 'ur-PK' | 'en-US'
-): SpeechSynthesisVoice | undefined {
-  if (!voices.length) return undefined;
-  const exact = voices.find((v) => v.lang.toLowerCase() === lang.toLowerCase());
-  if (exact) return exact;
-  const prefix = lang.slice(0, 2).toLowerCase();
-  return voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+): VoiceFallbackSelection {
+  if (voices.length === 0) {
+    return {
+      voice: undefined,
+      effectiveLang: lang
+    };
+  }
+
+  if (lang === 'ur-PK') {
+    const exactUrPk = voices.find((v) => v.lang.toLowerCase() === 'ur-pk');
+    if (exactUrPk) {
+      return { voice: exactUrPk, effectiveLang: 'ur-PK' };
+    }
+
+    const urGeneric = voices.find((v) => {
+      const lower = v.lang.toLowerCase();
+      return lower === 'ur' || lower.startsWith('ur-') || lower.startsWith('ur_');
+    });
+    if (urGeneric) {
+      return { voice: urGeneric, effectiveLang: 'ur' };
+    }
+
+    const enFallback =
+      voices.find((v) => v.lang.toLowerCase() === 'en-us') ??
+      voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+    return { voice: enFallback, effectiveLang: 'en-US' };
+  }
+
+  const exactEnUs = voices.find((v) => v.lang.toLowerCase() === 'en-us');
+  if (exactEnUs) {
+    return { voice: exactEnUs, effectiveLang: 'en-US' };
+  }
+  const enGeneric = voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+  return { voice: enGeneric, effectiveLang: 'en-US' };
 }
 
 function loadVoicesAsync(synth: SpeechSynthesis, timeoutMs = 250): Promise<SpeechSynthesisVoice[]> {
@@ -186,16 +221,28 @@ export function startVoiceNumberCapture(params: {
     return () => {};
   }
 
+  const langChain: SpeechFallbackLang[] = isUr ? ['ur-PK', 'ur', 'en-US'] : ['en-US'];
+  let activeRecognition: SpeechRecognitionInstance | null = null;
   let ended = false;
+
   const finish = () => {
     if (ended) return;
     ended = true;
     params.onEnd?.();
   };
 
-  try {
+  const detachHandlers = (rec: SpeechRecognitionInstance) => {
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+  };
+
+  const startAttempt = (attemptIdx: number) => {
+    if (ended) return;
+    const attemptLang = langChain[attemptIdx]!;
     const recognition = new Ctor();
-    recognition.lang = params.lang;
+    activeRecognition = recognition;
+    recognition.lang = attemptLang;
     recognition.interimResults = false;
     recognition.maxAlternatives = 3;
 
@@ -218,10 +265,16 @@ export function startVoiceNumberCapture(params: {
     };
 
     recognition.onerror = (event) => {
+      if (event.error === 'language-not-supported' && attemptIdx + 1 < langChain.length) {
+        detachHandlers(recognition);
+        startAttempt(attemptIdx + 1);
+        return;
+      }
       params.onError(
         event.error ||
           (isUr ? 'آواز ریکارڈ نہیں ہو سکی؛ ہندسے ٹائپ کریں۔' : 'Voice capture failed; please type digits.')
       );
+      finish();
     };
 
     recognition.onend = () => {
@@ -229,9 +282,13 @@ export function startVoiceNumberCapture(params: {
     };
 
     recognition.start();
+  };
+
+  try {
+    startAttempt(0);
     return () => {
       try {
-        recognition.stop();
+        activeRecognition?.stop();
       } catch {
         // Ignore cleanup stop errors
       }
@@ -256,15 +313,16 @@ export function speakAloud(
   try {
     const synth = window.speechSynthesis;
     synth.cancel();
+    const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+    const resolved = selectVoiceWithFallback(voices, lang);
+
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang;
+    utterance.lang = resolved.effectiveLang;
     utterance.rate = lang === 'ur-PK' ? URDU_SPEECH_RATE : ENGLISH_SPEECH_RATE;
 
-    const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-    const matched = selectVoiceForLang(voices, lang);
-    if (matched) {
-      utterance.voice = matched;
-    } else if (typeof synth.addEventListener === 'function') {
+    if (resolved.voice) {
+      utterance.voice = resolved.voice;
+    } else if (voices.length === 0 && typeof synth.addEventListener === 'function') {
       // Warm voices asynchronously for future utterances without delaying this speak() call
       void loadVoicesAsync(synth);
     }

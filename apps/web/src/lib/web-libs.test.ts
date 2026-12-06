@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHaqGuardAudit } from '@haqguard/core';
 import { BILL_PRESETS } from './presets.js';
@@ -8,6 +11,7 @@ import {
   WORKER_PROXY_TIMEOUT_MS,
   applyUserFieldEdit,
   clearSessionByokKey,
+  extractBillViaOptionalVision,
   extractBillWithWorkerProxyFallback,
   getSessionByokKey,
   loadOfflineDemoPreset,
@@ -24,6 +28,7 @@ import {
 import {
   ENGLISH_SPEECH_RATE,
   URDU_SPEECH_RATE,
+  selectVoiceWithFallback,
   speakAloud,
   startVoiceNumberCapture
 } from './speech.js';
@@ -139,9 +144,9 @@ describe('@haqguard/web lib modules (Agent F)', () => {
     expect(iesco.mode).toBe('ZERO_AI_OFFLINE');
   });
 
-  it('weather: has 12 Pakistani cities, 6h cache, 4s timeout, and heatwaveAlert rules', async () => {
+  it('weather: has 12 Pakistani cities, 6h cache, 8s timeout, and heatwaveAlert rules', async () => {
     expect(PAKISTAN_CITIES).toHaveLength(12);
-    expect(WEATHER_FETCH_TIMEOUT_MS).toBe(4_000);
+    expect(WEATHER_FETCH_TIMEOUT_MS).toBe(8_000);
     expect(WEATHER_CACHE_TTL_MS).toBe(6 * 60 * 60 * 1000);
 
     let fetchCount = 0;
@@ -326,5 +331,176 @@ describe('@haqguard/web lib modules (Agent F)', () => {
     expect(restored.ccmsFiledAt).toBe('2026-06-01T00:00:00Z');
     expect(restored.ccmsReferenceNo).toBe('CCMS-2026-99881');
     expect(restored.diaryNo).toBe('DIARY-771');
+  });
+
+  it('R1 & R2 & R5: verifies _headers CSP/security headers, visionClient 503 fallback, Open-Meteo 1..16 clamping/null fallback/no-cache, and ur-PK -> ur -> en-US speech fallback', async () => {
+    // 1) apps/web/public/_headers security headers & CSP
+    const here = dirname(fileURLToPath(import.meta.url));
+    const headersFile = readFileSync(resolve(here, '../../public/_headers'), 'utf8');
+    expect(headersFile).toContain('X-Content-Type-Options: nosniff');
+    expect(headersFile).toContain('Referrer-Policy: no-referrer');
+    expect(headersFile).toContain('X-Frame-Options: SAMEORIGIN');
+    expect(headersFile).toContain(
+      'Permissions-Policy: camera=(self), microphone=(self), geolocation=(), payment=()'
+    );
+    expect(headersFile).toContain('Content-Security-Policy:');
+    expect(headersFile).toContain('https://fonts.googleapis.com');
+    expect(headersFile).toContain('https://fonts.gstatic.com');
+    expect(headersFile).toContain('https://generativelanguage.googleapis.com');
+    expect(headersFile).toContain('https://api.open-meteo.com');
+    expect(headersFile).toContain('https://*.haqguard.pages.dev');
+    expect(headersFile).toContain('https://*.workers.dev');
+    expect(headersFile).toContain('/sw.js');
+    expect(headersFile).toContain('Cache-Control: no-cache');
+
+    // 2) visionClient 503 SERVER_KEY_UNCONFIGURED fallback without BYOK key
+    clearSessionByokKey();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'SERVER_KEY_UNCONFIGURED',
+          fallback: 'BYOK_OR_MANUAL',
+          fallbackMode: 'manual'
+        }),
+        { status: 503, headers: { 'content-type': 'application/json' } }
+      )
+    ) as unknown as typeof fetch;
+    const outcome503 = await extractBillViaOptionalVision({
+      imageBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]),
+      workerEndpoint: 'https://worker.example.dev'
+    });
+    expect(outcome503.ok).toBe(false);
+    expect(outcome503.source).toBe('manual_fallback');
+    expect(outcome503.mode).toBe('ZERO_AI_OFFLINE');
+    expect(outcome503.messageEn).toContain('SERVER_KEY_UNCONFIGURED');
+
+    // 3) weather.ts: forecast_days clamped 1..16, cache: 'no-store', mean null fallback to (max+min)/2
+    const seenRequests: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenRequests.push({ url: String(input), init });
+      return new Response(
+        JSON.stringify({
+          daily: {
+            temperature_2m_mean: [null, 35.0, null],
+            temperature_2m_max: [40, 41, 42],
+            temperature_2m_min: [30, 29, 28]
+          }
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const clamped30 = await fetchCityWeatherProfile('lahore', '2026-06-01', 30, true);
+    expect(clamped30.source).toBe('open_meteo_live');
+    expect(clamped30.dailyAvgTempC[0]).toBe(35); // (40+30)/2
+    expect(clamped30.dailyAvgTempC[1]).toBe(35);
+    expect(clamped30.dailyAvgTempC[2]).toBe(35); // (42+28)/2
+    expect(seenRequests[0]?.url).toContain('forecast_days=16');
+    expect(seenRequests[0]?.url).toContain('timezone=Asia%2FKarachi');
+    expect(seenRequests[0]?.url).toContain('temperature_2m_mean');
+    expect(seenRequests[0]?.init?.cache).toBe('no-store');
+
+    await fetchCityWeatherProfile('karachi', '2026-06-01', 5, true);
+    expect(seenRequests[1]?.url).toContain('forecast_days=5');
+
+    // All-null Open-Meteo payload falls back to offline_seasonal_fallback and is NOT cached as open_meteo_live
+    clearWeatherCache();
+    let nullCalls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      nullCalls += 1;
+      return new Response(
+        JSON.stringify({
+          daily: {
+            temperature_2m_mean: [null, null],
+            temperature_2m_max: [null, null],
+            temperature_2m_min: [null, null]
+          }
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const nullRes1 = await fetchCityWeatherProfile('lahore', '2026-06-01', 30);
+    const nullRes2 = await fetchCityWeatherProfile('lahore', '2026-06-01', 30);
+    expect(nullRes1.source).toBe('offline_seasonal_fallback');
+    expect(nullRes2.source).toBe('offline_seasonal_fallback');
+    expect(nullCalls).toBe(2); // Must NOT cache fallback response
+
+    // 4) speech.ts: selectVoiceWithFallback ur-PK -> ur -> en-US & startVoiceNumberCapture retry chain
+    const mkVoice = (lang: string) => ({ lang, name: lang }) as SpeechSynthesisVoice;
+    expect(selectVoiceWithFallback([mkVoice('ur-PK'), mkVoice('en-US')], 'ur-PK').effectiveLang).toBe(
+      'ur-PK'
+    );
+    expect(selectVoiceWithFallback([mkVoice('ur'), mkVoice('en-US')], 'ur-PK').effectiveLang).toBe(
+      'ur'
+    );
+    expect(selectVoiceWithFallback([mkVoice('en-US')], 'ur-PK').effectiveLang).toBe('en-US');
+
+    const win = window as unknown as {
+      SpeechRecognition?: unknown;
+      webkitSpeechRecognition?: unknown;
+    };
+    const origRec = win.SpeechRecognition;
+    const origWebkit = win.webkitSpeechRecognition;
+    try {
+      delete win.webkitSpeechRecognition;
+      const attemptLangs: string[] = [];
+      const instances: Array<{
+        lang: string;
+        onresult: ((e: unknown) => void) | null;
+        onerror: ((e: { error: string }) => void) | null;
+        onend: (() => void) | null;
+      }> = [];
+
+      win.SpeechRecognition = class {
+        lang = '';
+        interimResults = false;
+        maxAlternatives = 1;
+        onresult: ((e: unknown) => void) | null = null;
+        onerror: ((e: { error: string }) => void) | null = null;
+        onend: (() => void) | null = null;
+        start() {
+          attemptLangs.push(this.lang);
+          instances.push(this);
+          if (this.lang === 'ur-PK' || this.lang === 'ur') {
+            this.onerror?.({ error: 'language-not-supported' });
+            return;
+          }
+          this.onresult?.({
+            results: {
+              length: 1,
+              0: { length: 1, 0: { transcript: 'two hundred and eight' } }
+            }
+          });
+          this.onend?.();
+        }
+        stop() {}
+      };
+
+      const captured: Array<{ transcript: string; parsed: number | null }> = [];
+      const errors: string[] = [];
+      let endCount = 0;
+
+      startVoiceNumberCapture({
+        lang: 'ur-PK',
+        onResult: (transcript, parsed) => captured.push({ transcript, parsed }),
+        onError: (msg) => errors.push(msg),
+        onEnd: () => {
+          endCount += 1;
+        }
+      });
+
+      expect(attemptLangs).toEqual(['ur-PK', 'ur', 'en-US']);
+      expect(errors).toHaveLength(0);
+      expect(endCount).toBe(1);
+      expect(captured).toEqual([{ transcript: 'two hundred and eight', parsed: 208 }]);
+      // Intermediate failed instances had handlers detached so late onend cannot fire extra onEnd
+      expect(instances[0]?.onend).toBeNull();
+      expect(instances[1]?.onend).toBeNull();
+    } finally {
+      win.SpeechRecognition = origRec;
+      win.webkitSpeechRecognition = origWebkit;
+    }
   });
 });

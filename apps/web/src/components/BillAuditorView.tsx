@@ -404,6 +404,17 @@ export function BillAuditorView({
   ]);
 
   useEffect(() => {
+    const handlePageHide = () => {
+      setByokKey('');
+      clearSessionByokKey();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (replayTimerRef.current !== null) {
         window.clearInterval(replayTimerRef.current);
@@ -2071,6 +2082,28 @@ export function BillAuditorView({
 
           <label className="hg-surface-alt flex min-h-[44px] items-center gap-2.5 rounded-xl border p-3">
             <input
+              id="provincial-ed-checkbox"
+              type="checkbox"
+              checked={Boolean(input.includeProvincialED)}
+              onChange={(e) =>
+                onChangeInput({ ...input, includeProvincialED: e.target.checked })
+              }
+            />
+            <span>
+              {isUrdu ? (
+                <>
+                  صوبائی الیکٹرسٹی ڈیوٹی (<BdiNum>1.5%</BdiNum>) شامل کریں
+                </>
+              ) : (
+                <>
+                  Include Provincial Electricity Duty (<BdiNum>1.5%</BdiNum>)
+                </>
+              )}
+            </span>
+          </label>
+
+          <label className="hg-surface-alt flex min-h-[44px] items-center gap-2.5 rounded-xl border p-3">
+            <input
               type="checkbox"
               checked={input.isGenuineHomeEventSpike}
               onChange={(e) =>
@@ -2426,6 +2459,24 @@ export function BillAuditorView({
                       <PkrAmount paisa={audit.comparison.expected.adjPaisa} showDecimals />
                     </td>
                   </tr>
+                  {audit.comparison.expected.carryForwardUnits > 0 && (
+                    <tr data-testid="breakdown-carry-forward">
+                      <td className="py-2">
+                        {isUrdu ? (
+                          <>
+                            کیری فارورڈ یونٹس (<BdiNum>CSM 6.1.1.1</BdiNum>)
+                          </>
+                        ) : (
+                          <>
+                            Carry-Forward Units (<BdiNum>CSM 6.1.1.1</BdiNum>)
+                          </>
+                        )}
+                      </td>
+                      <td className="py-2 text-end font-semibold">
+                        <BdiNum>{audit.comparison.expected.carryForwardUnits} kWh</BdiNum>
+                      </td>
+                    </tr>
+                  )}
                   <tr className="font-extrabold">
                     <td className="pt-2.5">
                       {isUrdu ? 'کل قانونی واجب الادا رقم' : 'Total Legal Payable'}

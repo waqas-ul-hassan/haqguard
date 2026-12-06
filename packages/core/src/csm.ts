@@ -119,6 +119,11 @@ export function auditProRataTrap(
   }
 
   const normalized = comparison.expected.normalizedUnits30d;
+  const carryForward = comparison.expected.carryForwardUnits;
+  const carryNoteEn =
+    carryForward > 0 ? ` (${carryForward} carry-forward units beyond 30-day slab)` : '';
+  const carryNoteUr =
+    carryForward > 0 ? ` (${carryForward} کیری فارورڈ یونٹ 30 دن کی حد سے زائد)` : '';
   const hasFinancialOrSlabImpact =
     comparison.proRataOverchargePaisa > 0 || comparison.protectedStatusLostByDaysTrap;
 
@@ -129,11 +134,11 @@ export function auditProRataTrap(
     titleEn: `Pro-Rata >${stdDays}-Day Billing Cycle (${input.billingDays} days)`,
     titleUr: `${stdDays} دن سے زائد بلنگ سائیکل (${input.billingDays} دن)`,
     summaryEn: comparison.protectedStatusLostByDaysTrap
-      ? `${input.billedUnits} units over ${input.billingDays} days normalize to ${normalized} units/30d, preserving Protected status and saving ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)}.`
-      : `${input.billedUnits} units over ${input.billingDays} days normalize to ${normalized} units/30d under CSM 6.1.1.1 (impact ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)}).`,
+      ? `${input.billedUnits} units over ${input.billingDays} days normalize to ${normalized} units/30d${carryNoteEn}, preserving Protected status and saving ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)}.`
+      : `${input.billedUnits} units over ${input.billingDays} days normalize to ${normalized} units/30d${carryNoteEn} under CSM 6.1.1.1 (impact ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)}).`,
     summaryUr: comparison.protectedStatusLostByDaysTrap
-      ? `${input.billingDays} دنوں کے ${input.billedUnits} یونٹس 30 دن کے حساب سے ${normalized} یونٹ بنتے ہیں جس سے پروٹیکٹڈ حیثیت برقرار رہتی ہے اور ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)} بچتے ہیں۔`
-      : `${input.billingDays} دنوں کے ${input.billedUnits} یونٹس کی 30 دن کے حساب سے پیمائش ${normalized} یونٹ بنتی ہے۔`,
+      ? `${input.billingDays} دنوں کے ${input.billedUnits} یونٹس 30 دن کے حساب سے ${normalized} یونٹ بنتے ہیں${carryNoteUr} جس سے پروٹیکٹڈ حیثیت برقرار رہتی ہے اور ${formatPaisaAsPkr(comparison.proRataOverchargePaisa)} بچتے ہیں۔`
+      : `${input.billingDays} دنوں کے ${input.billedUnits} یونٹس کی 30 دن کے حساب سے پیمائش ${normalized} یونٹ بنتی ہے${carryNoteUr}۔`,
     estimatedImpactPaisa: comparison.proRataOverchargePaisa
   };
 }
@@ -519,24 +524,51 @@ export function auditRcoFee(input: RcoFeeAuditInput): RcoFeeAuditResult {
   };
 }
 
+function stripTrailingUrlPunctuation(rawUrl: string): string {
+  let cleaned = rawUrl.trim().replace(/[.,;!?]+$/g, '');
+  while (cleaned.endsWith(')')) {
+    const openCount = (cleaned.match(/\(/g) ?? []).length;
+    const closeCount = (cleaned.match(/\)/g) ?? []).length;
+    if (closeCount <= openCount) break;
+    cleaned = cleaned.slice(0, -1).replace(/[.,;!?]+$/g, '');
+  }
+  return cleaned;
+}
+
 function parseHttpUrlParts(
   rawUrl: string
 ): { protocol: string; hostname: string } | null {
-  const match = rawUrl.match(/^(https?):\/\/([^/?#]+)(?:[/?#]|$)/i);
-  if (!match || !match[1] || !match[2]) {
+  try {
+    const URLCtor = (
+      globalThis as unknown as {
+        URL: new (url: string) => {
+          protocol: string;
+          hostname: string;
+          username: string;
+          password: string;
+        };
+      }
+    ).URL;
+    const parsed = new URLCtor(stripTrailingUrlPunctuation(rawUrl));
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || !hostname.includes('.')) {
+      return null;
+    }
+    return { protocol: parsed.protocol, hostname };
+  } catch {
     return null;
   }
-  const protocol = `${match[1].toLowerCase()}:`;
-  const authority = match[2];
-  const hostWithoutAuth = authority.includes('@')
-    ? (authority.split('@').pop() ?? '')
-    : authority;
-  const hostname = hostWithoutAuth.replace(/:\d+$/, '').toLowerCase();
-  if (!hostname || !hostname.includes('.')) {
-    return null;
-  }
-  return { protocol, hostname };
 }
+
+export const OFFICIAL_QR_URL_ALLOWLIST: readonly string[] = Object.freeze([
+  ...NEPRA_DATA.csmRules.officialAllowlistedHosts
+]);
 
 export function verifySubsidyUrlOrMessage(input: string): ScamCheckResult {
   const { officialAllowlistedHosts, shortenerHosts } = NEPRA_DATA.csmRules;
@@ -550,15 +582,17 @@ export function verifySubsidyUrlOrMessage(input: string): ScamCheckResult {
   const bareDomainMatches =
     bareUrlInput.match(/(?:^|[\s,(])([a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s<>()]*)/gi) ?? [];
   const normalizedCandidates = [
-    ...urlMatches,
-    ...bareDomainMatches.map((raw) => `https://${raw.replace(/^[\s,(]+/, '')}`)
+    ...urlMatches.map((raw) => stripTrailingUrlPunctuation(raw)),
+    ...bareDomainMatches.map((raw) =>
+      stripTrailingUrlPunctuation(`https://${raw.replace(/^[\s,(]+/, '')}`)
+    )
   ];
 
   for (const rawUrl of normalizedCandidates) {
     const parsed = parseHttpUrlParts(rawUrl);
     if (!parsed) {
-      redFlagsEn.push(`Malformed URL detected (${rawUrl}).`);
-      redFlagsUr.push(`ناقص لنک (${rawUrl})۔`);
+      redFlagsEn.push(`Malformed URL or embedded credentials detected (${rawUrl}).`);
+      redFlagsUr.push(`ناقص یا مشکوک لنک (${rawUrl})۔`);
       continue;
     }
 
@@ -624,8 +658,12 @@ export function verifySubsidyUrlOrMessage(input: string): ScamCheckResult {
     verdict: 'UNVERIFIED_EXTERNAL',
     allowlistedHostMatched: null,
     extractedHosts,
-    redFlagsEn: ['No allowlisted PITC domain (css.pitc.com.pk / ccms.pitc.com.pk) found.'],
-    redFlagsUr: ['کوئی مستند پی آئی ٹی سی ڈومین (css.pitc.com.pk یا ccms.pitc.com.pk) موجود نہیں۔']
+    redFlagsEn: [
+      `No allowlisted official domain (${officialAllowlistedHosts.join(' / ')}) found.`
+    ],
+    redFlagsUr: [
+      `کوئی مستند سرکاری ڈومین (${officialAllowlistedHosts.join(' یا ')}) موجود نہیں۔`
+    ]
   };
 }
 
@@ -687,8 +725,8 @@ export interface SolarRegimeComparisonResult {
   fixedChargePaisa: number;
   exceedsSanctionedLoadCap: boolean;
   netBilling2026: {
-    sro: 'S.R.O. 251(I)/2026';
-    contractTermYears: 5;
+    sro: string;
+    contractTermYears: number;
     naeppBuybackRatePaisa: number;
     grossImportPaisa: number;
     exportCreditPaisa: number;
@@ -697,7 +735,8 @@ export interface SolarRegimeComparisonResult {
   };
   legacyNetMetering: {
     sros: readonly string[];
-    contractTermYears: 7;
+    contractTermYears: number;
+    napppBuybackRatePaisa: number;
     grandfatheredPreFeb9_2026: boolean;
     reg21ExpansionTrapTriggered: boolean;
     grandfatheredProtected: boolean;
@@ -713,10 +752,15 @@ export interface SolarRegimeComparisonResult {
   warningsUr: string[];
 }
 
+export const NET_BILLING_NAEPP_RATE =
+  NEPRA_DATA.tariffs.solar.netBillingNaeppRatePaisa / 100;
+export const LEGACY_NET_METERING_NAPPP_RATE =
+  NEPRA_DATA.tariffs.solar.legacyNetMeteringNapppRatePaisa / 100;
+
 export function compareSolarRegimes(
   input: SolarRegimeComparisonInput
 ): SolarRegimeComparisonResult {
-  const { tou } = NEPRA_DATA.tariffs;
+  const { tou, solar } = NEPRA_DATA.tariffs;
   const sanctionedLoadKw = Math.max(0.1, input.sanctionedLoadKw);
   const proposedSolarKw = Math.max(0, input.proposedSolarKw ?? sanctionedLoadKw);
   const exceedsSanctionedLoadCap = proposedSolarKw > sanctionedLoadKw;
@@ -730,8 +774,9 @@ export function compareSolarRegimes(
     input.naeppBuybackRatePkrPerUnit !== undefined &&
     Number.isFinite(input.naeppBuybackRatePkrPerUnit)
       ? Math.max(0, input.naeppBuybackRatePkrPerUnit)
-      : 8.13;
+      : NET_BILLING_NAEPP_RATE;
   const naeppBuybackRatePaisa = Math.round(naeppPkr * 100);
+  const legacyNapppRatePaisa = solar.legacyNetMeteringNapppRatePaisa;
 
   const peakUnits = Math.max(0, input.peakImportUnits);
   const offPeakIn = Math.max(0, input.offPeakImportUnits);
@@ -755,7 +800,7 @@ export function compareSolarRegimes(
   const netOffPeakUnits = Math.max(0, offPeakIn - offPeakOut);
   const surplusOffPeakExportUnits = Math.max(0, offPeakOut - offPeakIn);
   const offPeakImportCostPaisa = Math.round(netOffPeakUnits * tou.offPeakRatePaisa);
-  const surplusExportCreditPaisa = Math.round(surplusOffPeakExportUnits * naeppBuybackRatePaisa);
+  const surplusExportCreditPaisa = Math.round(surplusOffPeakExportUnits * legacyNapppRatePaisa);
   const legacyPayablePaisa = Math.max(
     0,
     fixedChargePaisa + peakImportCostPaisa + offPeakImportCostPaisa - surplusExportCreditPaisa
@@ -769,7 +814,7 @@ export function compareSolarRegimes(
 
   if (exceedsSanctionedLoadCap) {
     warningsEn.push(
-      `100% Sanctioned-Load Cap exceeded: proposed ${proposedSolarKw} kW solar exceeds ${sanctionedLoadKw} kW sanctioned load under S.R.O. 251(I)/2026.`
+      `100% Sanctioned-Load Cap exceeded: proposed ${proposedSolarKw} kW solar exceeds ${sanctionedLoadKw} kW sanctioned load under ${solar.netBillingSro}.`
     );
     warningsUr.push(
       `منظور شدہ لوڈ کی 100% حد سے تجاوز: ${proposedSolarKw} کلو واٹ سولر آپ کے ${sanctionedLoadKw} کلو واٹ منظور شدہ لوڈ سے زیادہ ہے۔`
@@ -778,10 +823,10 @@ export function compareSolarRegimes(
 
   if (reg21ExpansionTrapTriggered) {
     warningsEn.push(
-      'Reg. 21(2) Expansion-Void Trap: modifying capacity voids pre-9 Feb 2026 S.R.O. 892/2015 + S.R.O. 547(I)/2026 grandfathering and drops 7-yr term to 5-yr Net-Billing.'
+      `Reg. 21(2) Expansion-Void Trap: modifying capacity voids pre-9 Feb 2026 ${solar.legacySros.join(' + ')} grandfathering and drops ${solar.legacyContractYears}-yr term to ${solar.netBillingContractYears}-yr Net-Billing.`
     );
     warningsUr.push(
-      'ریگولیشن 21(2) توسیع کا جال: سولر گنجائش بڑھانے سے 9 فروری 2026 سے پہلے کا 7 سالہ پرانا تحفظ ختم ہو کر 5 سالہ نیٹ بلنگ لاگو ہو جائے گی۔'
+      `ریگولیشن 21(2) توسیع کا جال: سولر گنجائش بڑھانے سے 9 فروری 2026 سے پہلے کا ${solar.legacyContractYears} سالہ پرانا تحفظ ختم ہو کر ${solar.netBillingContractYears} سالہ نیٹ بلنگ لاگو ہو جائے گی۔`
     );
   }
 
@@ -790,8 +835,8 @@ export function compareSolarRegimes(
     fixedChargePaisa,
     exceedsSanctionedLoadCap,
     netBilling2026: {
-      sro: 'S.R.O. 251(I)/2026',
-      contractTermYears: 5,
+      sro: solar.netBillingSro,
+      contractTermYears: solar.netBillingContractYears,
       naeppBuybackRatePaisa,
       grossImportPaisa,
       exportCreditPaisa,
@@ -799,8 +844,9 @@ export function compareSolarRegimes(
       exportCarryoverCreditPaisa
     },
     legacyNetMetering: {
-      sros: Object.freeze(['S.R.O. 892/2015', 'S.R.O. 547(I)/2026']),
-      contractTermYears: 7,
+      sros: Object.freeze([...solar.legacySros]),
+      contractTermYears: solar.legacyContractYears,
+      napppBuybackRatePaisa: legacyNapppRatePaisa,
       grandfatheredPreFeb9_2026,
       reg21ExpansionTrapTriggered,
       grandfatheredProtected,

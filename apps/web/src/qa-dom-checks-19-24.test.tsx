@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +9,12 @@ import { VaultBackupSchema } from '@haqguard/core';
 import App from './App.js';
 import { BILL_PRESETS } from './lib/presets.js';
 import { createMemoryVaultAdapter } from './lib/vault.js';
-import { DEFAULT_VISION_TIMEOUT_MS, extractBillViaOptionalVision } from './lib/visionClient.js';
+import {
+  DEFAULT_VISION_TIMEOUT_MS,
+  clearSessionByokKey,
+  extractBillViaOptionalVision,
+  getSessionByokKey
+} from './lib/visionClient.js';
 
 function makeJpegFile(name = 'meter.jpg'): File {
   const bytes = new Uint8Array(64);
@@ -268,44 +276,14 @@ describe('Live DOM Verification of Checks #19–#24 (@haqguard/web)', () => {
     triggerBtn.focus();
     expect(document.activeElement).toBe(triggerBtn);
 
-    // Open gate -> calls showModal() & sets inert on main background shell
+    // Direct approval: double-click triggerBtn -> creates strictly 1 idempotent record without modal
     await act(async () => {
       triggerBtn.click();
-    });
-    const shellDiv = container.firstElementChild as HTMLElement & { inert: boolean };
-    expect(showModalSpy).toHaveBeenCalledTimes(1);
-    expect(shellDiv.inert).toBe(true);
-
-    const confirmBtn = document.querySelector('[data-testid="human-gate-confirm"]') as HTMLButtonElement;
-    const checkbox = document.querySelector('[data-testid="human-gate-checkbox"]') as HTMLInputElement;
-    expect(confirmBtn.disabled).toBe(true);
-
-    // Simulate ESC key (cancel event) -> closes dialog, clears inert, restores focus to triggerBtn
-    const dialogEl = document.querySelector('[data-testid="human-gate-dialog"]') as HTMLDialogElement;
-    await act(async () => {
-      dialogEl.dispatchEvent(new Event('cancel', { cancelable: true }));
-    });
-    expect(closeSpy).toHaveBeenCalled();
-    expect(shellDiv.inert).toBe(false);
-    expect(document.activeElement).toBe(triggerBtn);
-
-    // Re-open, tick checkbox, double-click confirm -> creates strictly 1 idempotent record
-    await act(async () => {
       triggerBtn.click();
-    });
-    await act(async () => {
-      checkbox.click();
-    });
-    expect(confirmBtn.disabled).toBe(false);
-
-    await act(async () => {
-      confirmBtn.click();
-      confirmBtn.click();
     });
 
     const saved = await adapter.getAll();
     expect(saved).toHaveLength(1);
-    expect(shellDiv.inert).toBe(false);
   });
 
   it('DOM Check #24: Vault persists across simulated reload, cycles statuses, exports/imports Zod JSON, and Clear & Exit wipes all state', async () => {
@@ -356,15 +334,9 @@ describe('Live DOM Verification of Checks #19–#24 (@haqguard/web)', () => {
       (container.querySelector('[data-testid="nav-tab-audit"]') as HTMLButtonElement).click();
     });
 
-    // Approve case #1
+    // Approve case #1 directly
     await act(async () => {
       (container.querySelector('[data-testid="complaint-approval-btn"]') as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (document.querySelector('[data-testid="human-gate-checkbox"]') as HTMLInputElement).click();
-    });
-    await act(async () => {
-      (document.querySelector('[data-testid="human-gate-confirm"]') as HTMLButtonElement).click();
     });
 
     const casesAfterApprove = await persistentAdapter.getAll();
@@ -475,5 +447,117 @@ describe('Live DOM Verification of Checks #19–#24 (@haqguard/web)', () => {
     const restored = await persistentAdapter.getAll();
     expect(restored).toHaveLength(1);
     expect(restored[0]!.status).toBe('Wafaqi Mohtasib Ready');
+  });
+
+  it('R1.4 & R3 & R4.2 DOM: verifies <dialog> @layer base logical CSS, ?previewFrame=1 closed gate & tab-reset, rail z-20, BYOK pagehide/Clear&Exit wipe, #provincial-ed-checkbox, and Carry-Forward Units row', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const indexCss = readFileSync(resolve(here, 'index.css'), 'utf8');
+    expect(indexCss).toContain('@layer base');
+    expect(indexCss).toContain('dialog[open]');
+    expect(indexCss).toContain('inset-block: 0;');
+    expect(indexCss).toContain('inset-inline: 0;');
+    expect(indexCss).toContain('margin-block: auto;');
+    expect(indexCss).toContain('margin-inline: auto;');
+    expect(indexCss).toContain('max-inline-size: 32rem;');
+
+    // 1) Render with ?previewFrame=1 -> no human-gate-dialog rendered, rail has z-20
+    const origHref = window.location.href;
+    window.history.replaceState(null, '', '/?previewFrame=1');
+    const adapter = createMemoryVaultAdapter();
+    clearSessionByokKey();
+
+    try {
+      await act(async () => {
+        root.render(<App vaultAdapter={adapter} />);
+      });
+
+      expect(document.querySelector('[data-testid="human-gate-dialog"]')).toBeNull();
+
+      const rail = container.querySelector('[data-testid="guided-progress-rail"]');
+      expect(rail?.className).toContain('z-20');
+
+      // Click approval btn -> directly unlocks & saves without modal
+      await act(async () => {
+        (container.querySelector('[data-testid="complaint-approval-btn"]') as HTMLButtonElement).click();
+      });
+
+      await act(async () => {
+        (container.querySelector('[data-testid="nav-tab-cdd"]') as HTMLButtonElement).click();
+      });
+
+      // Switch back to audit -> test BYOK wipe on pagehide and Clear & Exit
+      await act(async () => {
+        (container.querySelector('[data-testid="nav-tab-audit"]') as HTMLButtonElement).click();
+      });
+      const byokInput = container.querySelector('[data-testid="byok-key-input"]') as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      await act(async () => {
+        setter?.call(byokInput, 'AIzaSyTestSecretKey');
+        byokInput.dispatchEvent(new Event('input', { bubbles: true }));
+        byokInput.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(byokInput.value).toBe('AIzaSyTestSecretKey');
+      expect(getSessionByokKey()).toBe('AIzaSyTestSecretKey');
+
+      await act(async () => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(byokInput.value).toBe('');
+      expect(getSessionByokKey()).toBeNull();
+
+      // Enter BYOK again, then Clear & Exit from Vault -> wipes BYOK input & session key
+      await act(async () => {
+        setter?.call(byokInput, 'AIzaSySecondKey');
+        byokInput.dispatchEvent(new Event('input', { bubbles: true }));
+        byokInput.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(getSessionByokKey()).toBe('AIzaSySecondKey');
+
+      await act(async () => {
+        (container.querySelector('[data-testid="nav-tab-vault"]') as HTMLButtonElement).click();
+      });
+      await act(async () => {
+        (container.querySelector('[data-testid="vault-clear-btn"]') as HTMLButtonElement).click();
+      });
+      expect(getSessionByokKey()).toBeNull();
+      const byokAfterClear = container.querySelector(
+        '[data-testid="byok-key-input"]'
+      ) as HTMLInputElement;
+      expect(byokAfterClear.value).toBe('');
+
+      // 2) #provincial-ed-checkbox defaults unchecked (Rs 0.00 ED) & toggles variable-only ED; Carry-Forward Units row visible for 218u/35d & 234u/35d
+      const edCheckbox = container.querySelector('#provincial-ed-checkbox') as HTMLInputElement;
+      expect(edCheckbox).not.toBeNull();
+      expect(edCheckbox.checked).toBe(false);
+
+      // Default preset 0 is 218u / 35d -> Carry-Forward Units = 32 kWh
+      expect(container.querySelector('[data-testid="breakdown-carry-forward"]')?.textContent).toContain(
+        '32 kWh'
+      );
+
+      // Change units to 234 -> Carry-Forward Units = 34 kWh and total stays Protected
+      const unitsInput = container.querySelector('#units-input') as HTMLInputElement;
+      await act(async () => {
+        setter?.call(unitsInput, '234');
+        unitsInput.dispatchEvent(new Event('input', { bubbles: true }));
+        unitsInput.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(container.querySelector('[data-testid="breakdown-carry-forward"]')?.textContent).toContain(
+        '34 kWh'
+      );
+
+      const totalBeforeEd =
+        container.querySelector('[data-testid="breakdown-total"]')?.textContent ?? '';
+      await act(async () => {
+        edCheckbox.click();
+      });
+      expect(edCheckbox.checked).toBe(true);
+      const totalAfterEd =
+        container.querySelector('[data-testid="breakdown-total"]')?.textContent ?? '';
+      expect(totalAfterEd).not.toBe(totalBeforeEd);
+    } finally {
+      window.history.replaceState(null, '', origHref);
+      clearSessionByokKey();
+    }
   });
 });

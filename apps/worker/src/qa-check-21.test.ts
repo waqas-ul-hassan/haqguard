@@ -107,9 +107,14 @@ describe('QA Audit Check #21: Worker Hardening Contract (@haqguard/worker)', () 
       {},
       { rateLimiter: new Map(), inFlightDedupe: new Map() }
     );
-    expect(err400.status).toBe(400);
+    expect(err400.status).toBe(503);
     expect(err400.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
     expect(err400.headers.get('vary')).toBe('Origin');
+    expect(err400.headers.get('cache-control')).toBe('no-store');
+    expect(await err400.json()).toMatchObject({
+      error: 'SERVER_KEY_UNCONFIGURED',
+      fallback: 'BYOK_OR_MANUAL'
+    });
 
     const err413 = await handleWorkerRequest(
       new Request('https://worker.example/api/extract', {

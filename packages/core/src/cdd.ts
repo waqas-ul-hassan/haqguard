@@ -132,6 +132,10 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function normalizeZero(n: number): number {
+  return Object.is(n, -0) || n === 0 ? 0 : n;
+}
+
 export function predictMonthUnitsWithCdd(
   input: CddPredictionInput
 ): CddPredictionResult {
@@ -189,7 +193,7 @@ export function predictMonthUnitsWithCdd(
   }
 
   const protectedCap = NEPRA_DATA.tariffs.protected.maxConsecutiveUnits;
-  const roundedProjected = Number(projectedTotalUnits.toFixed(1));
+  const roundedProjected = normalizeZero(Number(projectedTotalUnits.toFixed(1)));
   const protectedRiskLevel: CddPredictionResult['protectedRiskLevel'] =
     roundedProjected > protectedCap
       ? 'DANGER'
@@ -198,17 +202,17 @@ export function predictMonthUnitsWithCdd(
         : 'SAFE';
 
   return {
-    totalCdd: Number(totalCdd.toFixed(1)),
-    elapsedCdd: Number(elapsedCdd.toFixed(1)),
-    remainingCdd: Number(remainingCdd.toFixed(1)),
-    elapsedUnits: elapsedUnits !== null ? Number(elapsedUnits.toFixed(1)) : null,
-    projectedRemainingUnits: Number(projectedRemainingUnits.toFixed(1)),
+    totalCdd: normalizeZero(Number(totalCdd.toFixed(1))),
+    elapsedCdd: normalizeZero(Number(elapsedCdd.toFixed(1))),
+    remainingCdd: normalizeZero(Number(remainingCdd.toFixed(1))),
+    elapsedUnits: elapsedUnits !== null ? normalizeZero(Number(elapsedUnits.toFixed(1))) : null,
+    projectedRemainingUnits: normalizeZero(Number(projectedRemainingUnits.toFixed(1))),
     projectedTotalUnits: roundedProjected,
-    naiveLinearUnits,
-    calibrationAlpha: Number(calibrationAlpha.toFixed(2)),
-    recommendedCheckDay,
+    naiveLinearUnits: naiveLinearUnits !== null ? normalizeZero(naiveLinearUnits) : null,
+    calibrationAlpha: normalizeZero(Number(calibrationAlpha.toFixed(2))),
+    recommendedCheckDay: normalizeZero(recommendedCheckDay),
     protectedRiskLevel,
-    unitsHeadroomTo200: Number((protectedCap - roundedProjected).toFixed(1))
+    unitsHeadroomTo200: normalizeZero(Number((protectedCap - roundedProjected).toFixed(1)))
   };
 }
 
@@ -375,10 +379,12 @@ export function projectWeatherWeightedSavings(input: CddSavingsProjectionInput):
     ? Math.max(weatherWeightedUnits, Number((fallbackProjected * baseloadShare).toFixed(1)))
     : linearProjectedUnits;
 
-  const delta = Number((normalized - linearProjectedUnits).toFixed(1));
+  const delta = normalizeZero(Number((normalized - linearProjectedUnits).toFixed(1)));
   const safeRemainingDays = Math.max(1, remainingDays);
-  const headroom = 200 - normalized;
-  const dailyBudget = Number(Math.max(0, headroom / safeRemainingDays).toFixed(2));
+  const dailyBudget =
+    remainingDays > 0
+      ? normalizeZero(Number(Math.max(0, (200 - elapsedUnits) / remainingDays).toFixed(1)))
+      : 0;
   const breachStatus: CddBreachStatus = normalized > 200
     ? 'BREACH'
     : normalized >= 180
@@ -397,12 +403,12 @@ export function projectWeatherWeightedSavings(input: CddSavingsProjectionInput):
   }
 
   return {
-    linearProjectedUnits,
-    cddProjectedUnits: Number(normalized.toFixed(1)),
+    linearProjectedUnits: normalizeZero(linearProjectedUnits),
+    cddProjectedUnits: normalizeZero(Number(normalized.toFixed(1))),
     deltaVsLinearKwh: delta,
     breachStatus,
     safeDailyBudgetKwh: dailyBudget,
-    projectedBreachDay: breachDay
+    projectedBreachDay: breachDay !== null ? normalizeZero(breachDay) : null
   };
 }
 
@@ -512,11 +518,22 @@ export function simulateApplianceCuts(params: {
       const hours = Math.max(0, params.cutHoursPerDay[app.id] ?? 0);
       kwh += (app.watts * hours * days) / 1000;
     }
-    kwh = Number(kwh.toFixed(2));
-    const before = Math.max(0, params.projectedUnits);
-    const simulated = Number(Math.max(0, before - kwh).toFixed(1));
-    const rescue = simulated <= 200;
-    const direct = Number((kwh * 50).toFixed(2));
+    kwh = normalizeZero(Number(kwh.toFixed(2)));
+    const before = normalizeZero(Math.max(0, params.projectedUnits));
+    const simulated = normalizeZero(Number(Math.max(0, before - kwh).toFixed(1)));
+    const rescue = simulated <= NEPRA_DATA.tariffs.protected.maxConsecutiveUnits;
+
+    const unprotectedSlabs = NEPRA_DATA.tariffs.unprotected.slabs;
+    const lookupUnits = Math.max(1, Math.ceil(before));
+    const matchedSlab =
+      unprotectedSlabs.find((s) => s.maxUnits === null || lookupUnits <= s.maxUnits) ??
+      unprotectedSlabs[unprotectedSlabs.length - 1]!;
+    const marginalRatePkr =
+      ((matchedSlab.ratePaisa + NEPRA_DATA.tariffs.unprotected.fcSurchargePaisaPerUnit) *
+        (1 + NEPRA_DATA.taxesAndSurcharges.gstBps / 10_000)) /
+      100;
+    const direct = normalizeZero(Number((kwh * marginalRatePkr).toFixed(2)));
+
     const beforePenalty = calculateSixMonthPenalty(before);
     const afterPenalty = calculateSixMonthPenalty(simulated);
     const avoidMin = Math.max(0, beforePenalty.penaltyMinRs - afterPenalty.penaltyMinRs);
@@ -526,10 +543,10 @@ export function simulateApplianceCuts(params: {
       simulatedUnits: simulated,
       rescuesProtectedStatus: rescue,
       directEnergySavingsRs: direct,
-      sixMonthPenaltyAvoidedMinRs: Number(avoidMin.toFixed(2)),
-      sixMonthPenaltyAvoidedMaxRs: Number(avoidMax.toFixed(2)),
-      totalSixMonthSavingsMinRs: Number((direct + avoidMin).toFixed(2)),
-      totalSixMonthSavingsMaxRs: Number((direct + avoidMax).toFixed(2))
+      sixMonthPenaltyAvoidedMinRs: normalizeZero(Number(avoidMin.toFixed(2))),
+      sixMonthPenaltyAvoidedMaxRs: normalizeZero(Number(avoidMax.toFixed(2))),
+      totalSixMonthSavingsMinRs: normalizeZero(Number((direct + avoidMin).toFixed(2))),
+      totalSixMonthSavingsMaxRs: normalizeZero(Number((direct + avoidMax).toFixed(2)))
     };
   }
 
@@ -546,13 +563,13 @@ export function simulateApplianceCuts(params: {
   for (const cut of cuts) {
     const spec = catalog.find((item) => item.id === cut.applianceId);
     if (!spec || cut.cutHoursPerDay <= 0 || cut.daysRemaining <= 0) continue;
-    const saved = Number(((spec.watts * cut.cutHoursPerDay * cut.daysRemaining) / 1000).toFixed(2));
+    const saved = normalizeZero(Number(((spec.watts * cut.cutHoursPerDay * cut.daysRemaining) / 1000).toFixed(2)));
     totalSavedKwh += saved;
     breakdowns.push({ applianceId: spec.id, nameEn: spec.nameEn, nameUr: spec.nameUr, watts: spec.watts, savedKwh: saved });
   }
-  totalSavedKwh = Number(totalSavedKwh.toFixed(1));
-  const projectedBeforeUnits = Math.max(0, Math.round(params.projectedUnits));
-  const projectedAfterUnits = Math.max(0, Math.round(params.projectedUnits - totalSavedKwh));
+  totalSavedKwh = normalizeZero(Number(totalSavedKwh.toFixed(1)));
+  const projectedBeforeUnits = normalizeZero(Math.max(0, Math.round(params.projectedUnits)));
+  const projectedAfterUnits = normalizeZero(Math.max(0, Math.round(params.projectedUnits - totalSavedKwh)));
   const utility = params.utility ?? 'LESCO';
   const sanctionedLoadKw = params.sanctionedLoadKw ?? 1;
   const isFiler = params.isFiler ?? true;
@@ -571,11 +588,15 @@ export function simulateApplianceCuts(params: {
     ? computeSixMonthProtectedCliff({ utility, sanctionedLoadKw, spikeMonthUnits: projectedBeforeUnits, typicalMonthlyUnits: Math.min(cap, Math.max(150, projectedAfterUnits)), isFiler }).totalPenaltyPaisa
     : 0;
   return {
-    breakdowns, totalSavedKwh, projectedBeforeUnits, projectedAfterUnits, savedProtectedCliff,
-    monthlyBillBeforePaisa: billBefore.totalPayablePaisa,
-    monthlyBillAfterPaisa: billAfter.totalPayablePaisa,
-    monthlyDirectSavingsPaisa: Math.max(0, billBefore.totalPayablePaisa - billAfter.totalPayablePaisa),
-    sixMonthPenaltyAvoidedPaisa: avoided
+    breakdowns,
+    totalSavedKwh,
+    projectedBeforeUnits,
+    projectedAfterUnits,
+    savedProtectedCliff,
+    monthlyBillBeforePaisa: normalizeZero(billBefore.totalPayablePaisa),
+    monthlyBillAfterPaisa: normalizeZero(billAfter.totalPayablePaisa),
+    monthlyDirectSavingsPaisa: normalizeZero(Math.max(0, billBefore.totalPayablePaisa - billAfter.totalPayablePaisa)),
+    sixMonthPenaltyAvoidedPaisa: normalizeZero(avoided)
   };
 }
 

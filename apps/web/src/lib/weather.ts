@@ -1,6 +1,6 @@
 import { buildOfflineDailyTempSeries } from '@haqguard/core';
 
-export const WEATHER_FETCH_TIMEOUT_MS = 4_000;
+export const WEATHER_FETCH_TIMEOUT_MS = 8_000;
 export const WEATHER_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 export interface PakistanCity {
@@ -144,25 +144,47 @@ export async function fetchCityWeatherProfile(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WEATHER_FETCH_TIMEOUT_MS);
   try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}&daily=temperature_2m_max,temperature_2m_min&forecast_days=${Math.max(16, safeCycleDays)}&timezone=Asia%2FKarachi`;
-    const response = await fetch(url, { signal: controller.signal });
+    const forecastDays = Math.max(1, Math.min(16, safeCycleDays));
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}&daily=temperature_2m_max,temperature_2m_min,temperature_2m_mean&past_days=14&forecast_days=${forecastDays}&timezone=Asia%2FKarachi`;
+    const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
     if (!response.ok) return fallback;
     const data = (await response.json()) as {
-      daily?: { time?: string[]; temperature_2m_max?: number[]; temperature_2m_min?: number[] };
+      daily?: {
+        time?: string[];
+        temperature_2m_max?: Array<number | null>;
+        temperature_2m_min?: Array<number | null>;
+        temperature_2m_mean?: Array<number | null>;
+      };
     };
     const maxes = data.daily?.temperature_2m_max ?? [];
     const mins = data.daily?.temperature_2m_min ?? [];
-    if (!maxes.length || !mins.length) return fallback;
+    const means = data.daily?.temperature_2m_mean ?? [];
+    if (!means.length && (!maxes.length || !mins.length)) return fallback;
+    let hasAnyLiveReading = false;
     const live = Array.from({ length: safeCycleDays }, (_, idx) => {
+      const meanVal = means[idx];
+      if (typeof meanVal === 'number' && Number.isFinite(meanVal)) {
+        hasAnyLiveReading = true;
+        return Number(meanVal.toFixed(1));
+      }
       if (idx < maxes.length && idx < mins.length) {
         const maxVal = maxes[idx];
         const minVal = mins[idx];
-        if (typeof maxVal === 'number' && Number.isFinite(maxVal) && typeof minVal === 'number' && Number.isFinite(minVal)) {
+        if (
+          typeof maxVal === 'number' &&
+          Number.isFinite(maxVal) &&
+          typeof minVal === 'number' &&
+          Number.isFinite(minVal)
+        ) {
+          hasAnyLiveReading = true;
           return Number(((maxVal + minVal) / 2).toFixed(1));
         }
       }
       return fallback.dailyAvgTempC[idx] ?? fallback.dailyAvgTempC.at(-1) ?? 30;
     });
+    if (!hasAnyLiveReading) {
+      return fallback;
+    }
     const profile: CityForecastResult = {
       source: 'open_meteo_live',
       cityId: city.id,

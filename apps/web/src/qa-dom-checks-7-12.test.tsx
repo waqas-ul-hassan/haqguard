@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NEPRA_DATA,
+  SECOND_METER_REGULATION,
+  evaluateEventBreakEvenAndSecondMeterRoi,
   formatPaisaAsPkr,
   runHaqGuardAudit,
   type BillAuditInput
@@ -107,8 +109,13 @@ describe('Live DOM Verification of Checks #7–#12 (@haqguard/web)', () => {
     });
 
     expect(container.querySelector('[data-testid="weather-source-badge"]')?.textContent).toContain(
-      'Open-Meteo Live'
+      'Live Open-Meteo Synced'
     );
+    expect(container.textContent).toContain('6.1 kWh/day');
+    expect(container.textContent).not.toContain('-0h/day');
+    const headlineKwh = container.querySelector('[data-testid="cdd-projected-total"]')?.textContent?.trim();
+    expect(headlineKwh).toBeTruthy();
+    expect(container.textContent).toContain(`Weather CDD${headlineKwh}`);
 
     // Offline / fetch rejection switches seamlessly to fallback with zero console errors
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -119,7 +126,7 @@ describe('Live DOM Verification of Checks #7–#12 (@haqguard/web)', () => {
     });
 
     expect(container.querySelector('[data-testid="weather-source-badge"]')?.textContent).toContain(
-      'Offline Seasonal Fallback'
+      'Offline Seasonal Model Active'
     );
     expect(errorSpy).not.toHaveBeenCalled();
   });
@@ -438,5 +445,167 @@ describe('Live DOM Verification of Checks #7–#12 (@haqguard/web)', () => {
     const expectedPaybackMonths = Math.ceil(3_200_000 / monthlyPaisa);
     expect(paybackText).toMatch(/^\d+\s*months$/);
     expect(Number(paybackText.replace(/[^0-9.]/g, ''))).toBe(expectedPaybackMonths);
+  });
+
+  it('R2 & R4.4 DOM: verifies CddShieldView 0 sliders / 0h/day (0 kWh) / cache: no-store sync AND EventFirewallView 7-Bill Impact, 7.3x (632% Net ROI), 5 CSM 2.8.2(a) rules & roi-cost-breakdown', async () => {
+    // Part A: CddShieldView initial slider 0 state, 0h/day (0 kWh), 6.1 kWh/day, canonical projectedTotalUnits, and forceRefresh no-store sync
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls.push({ url: String(input), init });
+      return new Response(
+        JSON.stringify({
+          daily: {
+            temperature_2m_mean: Array.from({ length: 16 }, () => 35),
+            temperature_2m_max: Array.from({ length: 16 }, () => 40),
+            temperature_2m_min: Array.from({ length: 16 }, () => 30)
+          }
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    act(() => {
+      root.render(
+        <CddShieldView
+          key="r2-cdd-dom"
+          locale="en"
+          utility="LESCO"
+          referenceNumber="14112233445566"
+          sanctionedLoadKw={2}
+          isFiler={true}
+        />
+      );
+    });
+
+    // All 6 appliance sliders mount at '0' and render '0h/day (0 kWh)' (never -0h/day or -0 kWh in slider rows)
+    for (const app of NEPRA_DATA.cddDefaults.appliances) {
+      const slider = container.querySelector(
+        `[data-testid="appliance-slider-${app.id}"]`
+      ) as HTMLInputElement;
+      expect(slider.value).toBe('0');
+      const cardText = slider.closest('.hg-surface-alt')?.textContent ?? '';
+      expect(cardText).toContain('0h/day (0 kWh)');
+      expect(cardText).not.toContain('-0h/day');
+      expect(cardText).not.toContain('-0 kWh');
+    }
+    expect(container.textContent).toContain('6.1 kWh/day');
+
+    // Canonical 1-decimal projectedTotalUnits matches between headline card and Weather CDD bar
+    const headlineTotal =
+      container.querySelector('[data-testid="cdd-projected-total"]')?.textContent?.trim() ?? '';
+    expect(headlineTotal).toMatch(/^\d+(\.\d)? kWh$/);
+    expect(container.textContent).toContain(`Weather CDD${headlineTotal}`);
+
+    const syncBtn = container.querySelector('[data-testid="sync-weather-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      syncBtn.click();
+    });
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]?.url).toContain('forecast_days=16');
+    expect(fetchCalls[0]?.init?.cache).toBe('no-store');
+    expect(container.querySelector('[data-testid="weather-source-badge"]')?.textContent).toContain(
+      'Live Open-Meteo Synced'
+    );
+
+    // Click again -> forceRefresh: true always calls live Open-Meteo instead of returning stale cache
+    await act(async () => {
+      syncBtn.click();
+    });
+    expect(fetchCalls).toHaveLength(2);
+
+    // Part B: EventFirewallView labels, 7.3x (632% Net ROI), 5 CSM 2.8.2(a) rules, and Demand Notice vs Optional Urgent Surcharge
+    const presetInput: BillAuditInput = {
+      ...BILL_PRESETS[1]!.input,
+      utility: 'LESCO',
+      sanctionedLoadKw: 1,
+      isFiler: true
+    };
+    const presetAudit = runHaqGuardAudit(presetInput, { humanApproved: false });
+
+    act(() => {
+      root.render(
+        <EventFirewallView key="r4-fw-dom" locale="en" input={presetInput} audit={presetAudit} />
+      );
+    });
+
+    // Default EventFirewallView inputs (185 typical, +45 spike -> 230u, Rs 4,000 backup, 1 kW)
+    const expectedRoi = evaluateEventBreakEvenAndSecondMeterRoi({
+      utility: 'LESCO',
+      sanctionedLoadKw: 1,
+      isFiler: true,
+      typicalMonthlyUnits: 185,
+      eventSpikeUnits: 45,
+      backupCostPaisa: 400_000,
+      combinedMonthlyUnits: 320,
+      secondMeterConnectionCostPaisa: 3_200_000
+    });
+    const expectedRatioStr = (
+      expectedRoi.sixMonthCliffPenaltyPaisa / expectedRoi.backupEventCostPaisa
+    ).toFixed(1);
+    const expectedNetRoiPct = Math.round(
+      (expectedRoi.netBreakEvenSavingsPaisa / expectedRoi.backupEventCostPaisa) * 100
+    );
+    expect(container.textContent).toContain('7-Bill Impact (Breach + 6-Month Lock-In)');
+    const ratioBadgeText =
+      container.querySelector('[data-testid="fw-roi-ratio-badge"]')?.textContent ?? '';
+    expect(ratioBadgeText).toBe(
+      `${expectedRatioStr}x Savings-to-Cost Ratio (${expectedNetRoiPct}% Net ROI)`
+    );
+
+    // Switch to 2nd Legal Meter panel and verify Demand Notice vs Optional Urgent Surcharge + 5 CSM 2.8.2(a) criteria
+    act(() => {
+      (
+        container.querySelector('[data-testid="firewall-subtab-second-meter"]') as HTMLButtonElement
+      ).click();
+    });
+
+    expect(container.textContent).toContain('Standard Demand Notice (PKR)');
+    expect(container.textContent).toContain('Optional Urgent Surcharge');
+    const urgentSelect = container.querySelector('#roi-urgent-tier') as HTMLSelectElement;
+    const optionTexts = Array.from(urgentSelect.options).map((o) => o.textContent ?? '');
+    expect(
+      optionTexts.some((txt) =>
+        txt.includes(
+          `+${formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.singlePhase, false)} Urgent Surcharge`
+        )
+      )
+    ).toBe(true);
+    expect(
+      optionTexts.some((txt) =>
+        txt.includes(
+          `+${formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.threePhase, false)} Urgent Surcharge`
+        )
+      )
+    ).toBe(true);
+
+    const breakdown = container.querySelector('[data-testid="roi-cost-breakdown"]');
+    expect(breakdown).not.toBeNull();
+    expect(breakdown?.textContent).toContain('Standard Demand Notice');
+    expect(breakdown?.textContent).toContain('Optional Urgent Surcharge');
+    expect(breakdown?.textContent).toContain('Total Upfront Cost');
+    expect(breakdown?.textContent).toContain('Rs 32,000');
+
+    act(() => {
+      setReactInputValue(urgentSelect, 'single_phase_15k');
+    });
+    expect(breakdown?.textContent).toContain(
+      formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.singlePhase, false)
+    );
+    expect(breakdown?.textContent).toContain(
+      formatPaisaAsPkr(3_200_000 + SECOND_METER_REGULATION.urgentFeesPaisa.singlePhase, false)
+    );
+
+    // Expand CSM 2.8.2(a) 5-point eligibility checklist and verify all 5 rules including Rs 50 affidavit
+    act(() => {
+      (container.querySelector('[data-testid="csm-282-checklist-toggle"]') as HTMLButtonElement).click();
+    });
+    const checklistBody = container.querySelector('#csm-282-checklist-body');
+    expect(checklistBody?.querySelectorAll('input[type="checkbox"]')).toHaveLength(5);
+    expect(checklistBody?.textContent).toContain(
+      `${formatPaisaAsPkr(SECOND_METER_REGULATION.affidavitStampDutyPaisa, false)} Non-Judicial Stamp Paper Affidavit`
+    );
+    for (const rule of SECOND_METER_REGULATION.statutoryEligibilityRules) {
+      expect(checklistBody?.textContent).toContain(rule.clause);
+    }
   });
 });

@@ -83,7 +83,7 @@ describe('Live DOM Verification of Checks #1–#6 (@haqguard/web)', () => {
     });
 
     expect(container.textContent).toContain('Unprotected 101-200');
-    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 8,046.69');
+    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 7,939.04');
 
     const unitsInput = container.querySelector('#units-input') as HTMLInputElement;
     act(() => {
@@ -91,7 +91,7 @@ describe('Live DOM Verification of Checks #1–#6 (@haqguard/web)', () => {
     });
 
     expect(container.textContent).toContain('Unprotected 201-300');
-    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 9,153.71');
+    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 9,029.75');
   });
 
   it('DOM Check #2: Protected 180u & single 201u month in 6-month lookback UI flips to Unprotected', () => {
@@ -109,7 +109,7 @@ describe('Live DOM Verification of Checks #1–#6 (@haqguard/web)', () => {
     });
 
     expect(container.textContent).toContain('Protected 101-200');
-    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 2,959.58');
+    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 2,917.20');
 
     const month4Input = container.querySelector('#hist-month-3') as HTMLInputElement;
     act(() => {
@@ -118,7 +118,7 @@ describe('Live DOM Verification of Checks #1–#6 (@haqguard/web)', () => {
 
     expect(container.textContent).toContain('Unprotected 101-200');
     expect(container.textContent).toContain('Prior month >200u -> Flipped to Unprotected');
-    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 7,277.96');
+    expect(container.querySelector('[data-testid="breakdown-total"]')?.textContent).toBe('Rs 7,180.54');
   });
 
   it('DOM Check #3: Pro-Rata >30d trap (218u / 35d -> 186.9u Protected, CSM 6.1.1.1, unlocks approval)', () => {
@@ -295,7 +295,7 @@ describe('Live DOM Verification of Checks #1–#6 (@haqguard/web)', () => {
     });
     expect(container.textContent).toContain('ToU Peak/Off-Peak');
     expect(container.textContent).toContain('Rs 3,375.00');
-    expect(container.querySelector('[data-testid="breakdown-sec235"]')?.textContent).toBe('Rs 3,006.49');
+    expect(container.querySelector('[data-testid="breakdown-sec235"]')?.textContent).toBe('Rs 2,965.02');
 
     const filerCheckbox = container.querySelector('#filer-checkbox') as HTMLInputElement;
     act(() => {

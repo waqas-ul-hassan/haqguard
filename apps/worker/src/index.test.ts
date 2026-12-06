@@ -447,10 +447,12 @@ describe('@haqguard/worker Phase 3 vision proxy contract', () => {
 
   it('enforces anchored pages.dev label regex, OPTIONS preflight, and zero secret/stack leaks on 500', async () => {
     const env: WorkerEnv = {};
-    expect(isOriginAllowed('https://pages.dev', env)).toBe(true);
+    expect(isOriginAllowed('https://haqguard.pages.dev', env)).toBe(true);
+    expect(isOriginAllowed('https://preview.haqguard.pages.dev', env)).toBe(true);
+    expect(isOriginAllowed('https://pages.dev', env)).toBe(false);
     expect(isOriginAllowed('https://-bad.pages.dev', env)).toBe(false);
     expect(isOriginAllowed('https://bad-.pages.dev', env)).toBe(false);
-    expect(isOriginAllowed('https://a.b.pages.dev', env)).toBe(true);
+    expect(isOriginAllowed('https://a.b.pages.dev', env)).toBe(false);
 
     const optRes = await handleWorkerRequest(
       new Request('https://worker.example/api/extract', {
@@ -640,5 +642,94 @@ describe('@haqguard/worker Phase 3 vision proxy contract', () => {
     expect(timeoutRes.status).toBe(504);
     expect(timeoutRes.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
     expect(timeoutRes.headers.get('vary')).toBe('Origin');
+  });
+
+  it('R1: gates localhost/127.0.0.1 to dev only, rejects malformed/arbitrary pages.dev, emits Cache-Control: no-store & Vary: Origin, and enforces health + 503 contracts', async () => {
+    const devEnv: WorkerEnv = {};
+    const prodEnv: WorkerEnv = { ENVIRONMENT: 'production', GEMINI_API_KEY: 'prod-key' };
+
+    // Dev allows localhost:5173 and 127.0.0.1:5173; production strictly rejects both
+    expect(isOriginAllowed('http://localhost:5173', devEnv)).toBe(true);
+    expect(isOriginAllowed('http://127.0.0.1:5173', devEnv)).toBe(true);
+    expect(isOriginAllowed('http://localhost:5173', prodEnv)).toBe(false);
+    expect(isOriginAllowed('http://127.0.0.1:5173', prodEnv)).toBe(false);
+
+    // Leading/trailing hyphen subdomains & arbitrary *.pages.dev rejected in all environments
+    for (const badOrigin of [
+      'https://-bad.haqguard.pages.dev',
+      'https://bad-.haqguard.pages.dev',
+      'https://evil.pages.dev',
+      'https://other-app.pages.dev',
+      'https://pages.dev',
+      'https://a.b.haqguard.pages.dev'
+    ]) {
+      expect(isOriginAllowed(badOrigin, devEnv)).toBe(false);
+      expect(isOriginAllowed(badOrigin, prodEnv)).toBe(false);
+    }
+    expect(isOriginAllowed('https://haqguard.pages.dev', prodEnv)).toBe(true);
+    expect(isOriginAllowed('https://preview-1.haqguard.pages.dev', prodEnv)).toBe(true);
+
+    // Production 403 rejection on localhost origin still emits Vary: Origin & Cache-Control: no-store
+    const prodLocalhostRejected = await handleWorkerRequest(
+      new Request('https://worker.example/api/health', {
+        headers: { origin: 'http://localhost:5173' }
+      }),
+      prodEnv
+    );
+    expect(prodLocalhostRejected.status).toBe(403);
+    expect(prodLocalhostRejected.headers.get('access-control-allow-origin')).toBeNull();
+    expect(prodLocalhostRejected.headers.get('vary')).toBe('Origin');
+    expect(prodLocalhostRejected.headers.get('cache-control')).toBe('no-store');
+
+    // GET /api/health exact contract (with and without server key)
+    const healthNoKey = await handleWorkerRequest(
+      new Request('https://worker.example/api/health', {
+        headers: { origin: 'https://haqguard.pages.dev' }
+      }),
+      {}
+    );
+    expect(healthNoKey.status).toBe(200);
+    expect(healthNoKey.headers.get('vary')).toBe('Origin');
+    expect(healthNoKey.headers.get('cache-control')).toBe('no-store');
+    expect(healthNoKey.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
+    expect(await healthNoKey.json()).toMatchObject({
+      ok: true,
+      model: 'gemini-3.1-flash-lite',
+      hasServerKey: false,
+      maxBytes: 350000
+    });
+
+    const healthWithKey = await handleWorkerRequest(
+      new Request('https://worker.example/api/health', {
+        headers: { origin: 'https://haqguard.pages.dev' }
+      }),
+      prodEnv
+    );
+    expect(healthWithKey.status).toBe(200);
+    expect(await healthWithKey.json()).toMatchObject({
+      ok: true,
+      model: 'gemini-3.1-flash-lite',
+      hasServerKey: true,
+      maxBytes: 350000
+    });
+
+    // POST /api/extract with missing server key & no BYOK returns 503 SERVER_KEY_UNCONFIGURED + CORS + no-store
+    const extract503 = await handleWorkerRequest(
+      new Request('https://worker.example/api/extract', {
+        method: 'POST',
+        headers: { origin: 'https://haqguard.pages.dev', 'content-type': 'image/jpeg' },
+        body: makeJpegBytes() as unknown as BodyInit
+      }),
+      {},
+      { rateLimiter: new Map(), inFlightDedupe: new Map() }
+    );
+    expect(extract503.status).toBe(503);
+    expect(extract503.headers.get('access-control-allow-origin')).toBe('https://haqguard.pages.dev');
+    expect(extract503.headers.get('vary')).toBe('Origin');
+    expect(extract503.headers.get('cache-control')).toBe('no-store');
+    expect(await extract503.json()).toMatchObject({
+      error: 'SERVER_KEY_UNCONFIGURED',
+      fallback: 'BYOK_OR_MANUAL'
+    });
   });
 });

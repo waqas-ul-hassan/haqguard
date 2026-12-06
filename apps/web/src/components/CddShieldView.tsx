@@ -45,6 +45,10 @@ interface CddShieldViewProps {
   onIcsGenerated?: (icsContent: string) => void;
 }
 
+function normalizeZero(n: number): number {
+  return Object.is(n, -0) || n === 0 ? 0 : n;
+}
+
 const DEFAULT_12M_HISTORY = [130, 135, 145, 165, 190, 225, 245, 235, 198, 165, 142, 132];
 
 const MONTHS_EN = [
@@ -109,6 +113,7 @@ export function CddShieldView({
       : buildOfflineForecastSeries('lahore', 5, 30)
   );
   const [weatherLoading, setWeatherLoading] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [selectedCliffMonth, setSelectedCliffMonth] = useState<number>(1);
   const [thermalDrawerOpen, setThermalDrawerOpen] = useState(false);
   const [inspectedSparkIdx, setInspectedSparkIdx] = useState<number | null>(null);
@@ -116,10 +121,7 @@ export function CddShieldView({
   const [cutHoursMap, setCutHoursMap] = useState<Record<string, number>>(() => {
     const initial: Record<string, number> = {};
     for (const app of NEPRA_DATA.cddDefaults.appliances) {
-      initial[app.id] =
-        app.id === 'inverter_ac_1_5t' || app.id === 'electric_iron'
-          ? app.defaultCutHoursPerDay
-          : 0;
+      initial[app.id] = 0;
     }
     return initial;
   });
@@ -281,8 +283,11 @@ export function CddShieldView({
   async function handleRefreshWeather() {
     setWeatherLoading(true);
     try {
-      const next = await fetchOpenMeteoWithOfflineFallback(cityId, monthIndex0, 30);
+      const next = await fetchOpenMeteoWithOfflineFallback(cityId, monthIndex0, 30, true);
       setForecast(next);
+      if (next.source === 'open_meteo_live') {
+        setLastSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      }
     } finally {
       setWeatherLoading(false);
     }
@@ -332,7 +337,7 @@ export function CddShieldView({
 
   const linearDelta =
     prediction.naiveLinearUnits !== null
-      ? Number((prediction.projectedTotalUnits - prediction.naiveLinearUnits).toFixed(1))
+      ? normalizeZero(Number((prediction.projectedTotalUnits - prediction.naiveLinearUnits).toFixed(1)))
       : null;
 
   const applianceStatus: 'SAFE' | 'CAUTION' | 'DANGER' =
@@ -453,11 +458,11 @@ export function CddShieldView({
           >
             {forecast.source === 'open_meteo_live'
               ? isUrdu
-                ? 'لائیو Open-Meteo موسم'
-                : 'Open-Meteo Live'
+                ? `لائیو Open-Meteo موسم${lastSyncedAt ? ` (${lastSyncedAt})` : ''}`
+                : `Live Open-Meteo Synced${lastSyncedAt ? ` · ${lastSyncedAt}` : ''}`
               : isUrdu
-                ? 'آف لائن موسمی ڈیٹا'
-                : 'Offline Seasonal Fallback'}
+                ? 'آف لائن موسمی ماڈل فعال — انٹرنیٹ کے بغیر کام کرتا ہے'
+                : 'Offline Seasonal Model Active — works without internet'}
           </span>
         </div>
 
@@ -558,7 +563,7 @@ export function CddShieldView({
                   {isUrdu ? 'باقی CDD: ' : 'Remaining CDD: '}
                   <BdiNum>{prediction.remainingCdd}</BdiNum> ·{' '}
                   {isUrdu ? 'محفوظ یومیہ بجٹ: ' : 'Safe Budget: '}
-                  <BdiNum>{savingsProjection.safeDailyBudgetKwh}</BdiNum>{' '}
+                  <BdiNum>{savingsProjection.safeDailyBudgetKwh.toFixed(1)}</BdiNum>{' '}
                   {isUrdu ? 'یونٹ/دن' : 'kWh/day'}
                 </div>
               </div>
@@ -736,7 +741,7 @@ export function CddShieldView({
                 </div>
 
                 {savingsProjection.linearProjectedUnits <= 200 &&
-                  savingsProjection.cddProjectedUnits > 200 && (
+                  prediction.projectedTotalUnits > 200 && (
                     <span
                       data-testid="linear-trap-badge"
                       className="hg-danger-soft rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold"
@@ -807,17 +812,17 @@ export function CddShieldView({
                     <span>{isUrdu ? 'موسمی CDD' : 'Weather CDD'}</span>
                     {isUrdu ? (
                       <span>
-                        <BdiNum>{savingsProjection.cddProjectedUnits}</BdiNum> یونٹ
+                        <BdiNum>{prediction.projectedTotalUnits}</BdiNum> یونٹ
                       </span>
                     ) : (
-                      <BdiNum>{savingsProjection.cddProjectedUnits} kWh</BdiNum>
+                      <BdiNum>{prediction.projectedTotalUnits} kWh</BdiNum>
                     )}
                   </div>
                   <div className="relative h-4 overflow-hidden rounded-full bg-slate-200">
                     <div
                       className="h-full bg-indigo-600 transition-all duration-300"
                       style={{
-                        width: `${Math.min(100, (savingsProjection.cddProjectedUnits / 260) * 100)}%`
+                        width: `${Math.min(100, (prediction.projectedTotalUnits / 260) * 100)}%`
                       }}
                     />
                     <div
@@ -870,8 +875,8 @@ export function CddShieldView({
 
           <div className="space-y-2.5">
             {NEPRA_DATA.cddDefaults.appliances.map((app) => {
-              const hours = cutHoursMap[app.id] ?? 0;
-              const itemSaved = Number(((app.watts * hours * remainingDays) / 1000).toFixed(1));
+              const hours = normalizeZero(cutHoursMap[app.id] ?? 0);
+              const itemSaved = normalizeZero(Number(((app.watts * hours * remainingDays) / 1000).toFixed(1)));
               return (
                 <div key={app.id} className="hg-surface-alt rounded-xl border p-3 space-y-1">
                   <div className="flex items-center justify-between gap-2 text-xs font-bold">
@@ -880,11 +885,11 @@ export function CddShieldView({
                     </span>
                     {isUrdu ? (
                       <span>
-                        <BdiNum>-{hours}</BdiNum> گھنٹے/دن (<BdiNum>-{itemSaved}</BdiNum> یونٹ)
+                        <BdiNum>{hours === 0 || itemSaved === 0 ? '0' : `-${hours}`}</BdiNum> گھنٹے/دن (<BdiNum>{hours === 0 || itemSaved === 0 ? '0' : `-${itemSaved}`}</BdiNum> یونٹ)
                       </span>
                     ) : (
                       <BdiNum>
-                        -{hours}h/day (-{itemSaved} kWh)
+                        {hours === 0 || itemSaved === 0 ? '0h/day (0 kWh)' : `-${hours}h/day (-${itemSaved} kWh)`}
                       </BdiNum>
                     )}
                   </div>
@@ -973,19 +978,25 @@ export function CddShieldView({
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
               <span>{isUrdu ? 'بچت کے بعد متوقع یونٹ:' : 'Projected Units After Cuts:'}</span>
               <span data-testid="appliance-projected-after">
-                {isUrdu ? (
-                  <>
+                {(() => {
+                  const savedKwh = normalizeZero(applianceSim.totalSavedKwh);
+                  const savedPrefix = savedKwh > 0 ? '-' : '';
+                  return isUrdu ? (
+                    <>
+                      <BdiNum>
+                        {normalizeZero(applianceSim.projectedBeforeUnits)} -&gt;{' '}
+                        {normalizeZero(applianceSim.projectedAfterUnits)}
+                      </BdiNum>{' '}
+                      یونٹ (<BdiNum>{`${savedPrefix}${savedKwh}`}</BdiNum> یونٹ)
+                    </>
+                  ) : (
                     <BdiNum>
-                      {applianceSim.projectedBeforeUnits} -&gt; {applianceSim.projectedAfterUnits}
-                    </BdiNum>{' '}
-                    یونٹ (<BdiNum>-{applianceSim.totalSavedKwh}</BdiNum> یونٹ)
-                  </>
-                ) : (
-                  <BdiNum>
-                    {applianceSim.projectedBeforeUnits} -&gt; {applianceSim.projectedAfterUnits} kWh (-
-                    {applianceSim.totalSavedKwh} kWh)
-                  </BdiNum>
-                )}
+                      {normalizeZero(applianceSim.projectedBeforeUnits)} -&gt;{' '}
+                      {normalizeZero(applianceSim.projectedAfterUnits)} kWh (
+                      {`${savedPrefix}${savedKwh}`} kWh)
+                    </BdiNum>
+                  );
+                })()}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">

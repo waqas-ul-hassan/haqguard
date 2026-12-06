@@ -414,6 +414,7 @@ export function runHaqGuardAudit(
       }),
       output: toJsonSafeRecord({
         normalizedUnits30d: comparison.expected.normalizedUnits30d,
+        carryForwardUnits: comparison.expected.carryForwardUnits,
         proRataOverchargePaisa: comparison.proRataOverchargePaisa,
         protectedStatusLostByDaysTrap: comparison.protectedStatusLostByDaysTrap
       }),
@@ -437,7 +438,8 @@ export function runHaqGuardAudit(
         billedUnits: input.billedUnits,
         billedTotalPaisa: input.billedTotalPaisa ?? null,
         isFiler: input.isFiler,
-        isCantonment: input.isCantonment
+        isCantonment: input.isCantonment,
+        includeProvincialED: comparison.expected.includeProvincialED
       }),
       output: toJsonSafeRecord({
         ...diff,

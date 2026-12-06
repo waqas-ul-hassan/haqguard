@@ -125,6 +125,14 @@ export const NepraRegulatoryDataSchema = z.object({
       fixedChargeLoadRatio: z.number().positive(),
       fcSurchargePaisaPerUnit: z.number().int().nonnegative(),
       minCharge3PhPaisa: z.number().int().nonnegative()
+    }),
+    solar: z.object({
+      netBillingNaeppRatePaisa: z.number().int().nonnegative(),
+      legacyNetMeteringNapppRatePaisa: z.number().int().nonnegative(),
+      netBillingSro: z.string().min(1),
+      netBillingContractYears: z.number().int().positive(),
+      legacyContractYears: z.number().int().positive(),
+      legacySros: z.array(z.string().min(1)).min(2)
     })
   }),
   taxesAndSurcharges: z.object({
@@ -161,7 +169,14 @@ export const NepraRegulatoryDataSchema = z.object({
         feePaisa: z.number().int().nonnegative()
       })
     ),
-    officialAllowlistedHosts: z.array(z.string().min(1)).min(2),
+    officialAllowlistedHosts: z.array(z.string().min(1)).min(5),
+    secondMeter: z.object({
+      affidavitStampDutyPaisa: z.number().int().nonnegative(),
+      urgentFeesPaisa: z.object({
+        singlePhase: z.number().int().nonnegative(),
+        threePhase: z.number().int().nonnegative()
+      })
+    }),
     shortenerHosts: z.array(z.string().min(1)),
     officialComplaintEmail: z.string().email(),
     officialCcComplaintEmail: z.string().email(),
@@ -211,6 +226,7 @@ export const BillAuditInputSchema = z.object({
   sixMonthUnitsHistory: z.array(z.number().nonnegative()).max(6).optional(),
   twelveMonthMaxUnits: z.number().nonnegative().optional(),
   isFiler: z.boolean().default(true),
+  includeProvincialED: z.boolean().optional(),
   isCantonment: z.boolean().default(false),
   fpaPkrPerUnit: z.number().default(0),
   qtaPkrPerUnit: z.number().default(0),

@@ -305,6 +305,7 @@ export async function extractBillViaOptionalVision(params: {
     const byokTimeoutMs = params.timeoutMs ?? DEFAULT_VISION_TIMEOUT_MS;
 
     let workerFailureReasonEn: string | null = null;
+    let workerFailureReasonUr: string | null = null;
 
     if (endpoint) {
       try {
@@ -359,9 +360,20 @@ export async function extractBillViaOptionalVision(params: {
           }
         }
 
-        workerFailureReasonEn =
-          json.error ??
-          `Vision proxy returned HTTP ${res.status}; Zero-AI manual audit active.`;
+        if (res.status === 503 && json.error === 'SERVER_KEY_UNCONFIGURED') {
+          workerFailureReasonEn =
+            'Vision server key is unconfigured (SERVER_KEY_UNCONFIGURED); enter a BYOK key or continue in Zero-AI manual mode.';
+          workerFailureReasonUr =
+            'وژن سرور کلید ترتیب نہیں دی گئی (SERVER_KEY_UNCONFIGURED)؛ اپنی BYOK کلید درج کریں یا زیرو-اے آئی دستی موڈ میں جاری رکھیں۔';
+        } else {
+          const errorDetail =
+            typeof json.error === 'string' && json.error.trim().length > 0
+              ? json.error.trim()
+              : null;
+          workerFailureReasonEn =
+            errorDetail ??
+            `Vision proxy returned HTTP ${res.status}; Zero-AI manual audit active.`;
+        }
       } catch {
         const timeoutSecs = Math.round(workerTimeoutMs / 1000);
         workerFailureReasonEn = `Offline, timed out (${timeoutSecs}s), or worker unreachable; Zero-AI manual mode active.`;
@@ -375,7 +387,9 @@ export async function extractBillViaOptionalVision(params: {
           messageEn:
             workerFailureReasonEn ??
             'Vision proxy unavailable; Zero-AI manual mode active.',
-          messageUr: 'وژن سروس دستیاب نہیں یا وقت ختم؛ مکمل آف لائن دستی موڈ فعال ہے۔'
+          messageUr:
+            workerFailureReasonUr ??
+            'وژن سروس دستیاب نہیں یا وقت ختم؛ مکمل آف لائن دستی موڈ فعال ہے۔'
         };
       }
     }

@@ -3,6 +3,10 @@ import {
   CSM_682_INSTALLMENT_PRESETS,
   CSM_853_RCO_PRESETS,
   EVENT_FIREWALL_PRESETS,
+  LEGACY_NET_METERING_NAPPP_RATE,
+  NEPRA_DATA,
+  NET_BILLING_NAEPP_RATE,
+  OFFICIAL_QR_URL_ALLOWLIST,
   PAKISTANI_APPLIANCES,
   PHYSICAL_BILL_QR_ALLOWLIST,
   QR_SCAM_PRESETS,
@@ -34,7 +38,7 @@ describe('CDD Savings Lab & 2026 Regulatory Engines', () => {
     expect(heatwave.cddProjectedUnits).toBeGreaterThan(heatwave.linearProjectedUnits);
     expect(heatwave.deltaVsLinearKwh).toBeGreaterThan(0);
     expect(heatwave.breachStatus).toBe('BREACH');
-    expect(heatwave.safeDailyBudgetKwh).toBe(0);
+    expect(heatwave.safeDailyBudgetKwh).toBe(6.4);
     expect(heatwave.projectedBreachDay).not.toBeNull();
     expect(heatwave.projectedBreachDay!).toBeGreaterThan(14);
     expect(heatwave.projectedBreachDay!).toBeLessThanOrEqual(30);
@@ -74,7 +78,7 @@ describe('CDD Savings Lab & 2026 Regulatory Engines', () => {
     });
     const cliff = calculateSixMonthPenalty(201);
     expect(cliff.whatIfBreach).toHaveLength(6);
-    expect(cliff.penaltyMinRs).toBeGreaterThanOrEqual(23_530);
+    expect(cliff.penaltyMinRs).toBeGreaterThanOrEqual(23_400);
     expect(cliff.penaltyMaxRs).toBeGreaterThanOrEqual(cliff.penaltyMinRs);
 
     expect(PAKISTANI_APPLIANCES.map((a) => a.kw)).toEqual([
@@ -120,7 +124,7 @@ describe('Event Firewall & 2nd Legal Meter Payback', () => {
 
   it('exposes SECOND_METER_REGULATION and 24-month cashflow payback timeline', () => {
     expect(SECOND_METER_REGULATION.clarificationRef).toContain('June 2025');
-    expect(SECOND_METER_REGULATION.statutoryEligibilityRules).toHaveLength(4);
+    expect(SECOND_METER_REGULATION.statutoryEligibilityRules).toHaveLength(5);
     expect(SECOND_METER_REGULATION.affidavitStampDutyPaisa).toBe(5_000);
     expect(SECOND_METER_REGULATION.touExceptionClause).toBe('CSM 2.8.2(b)');
     expect(SECOND_METER_REGULATION.touExceptionMinKw).toBe(5);
@@ -207,6 +211,116 @@ describe('2026 Solar Regime Comparison & 1-Tap CSM Presets', () => {
       const audit = auditRcoFee(preset.input);
       expect(audit.statutoryFeePaisa).toBe(preset.expectedStatutoryFeePaisa);
     }
+  });
+
+  it('R4.1 & R4.3 & R4.4: verifies NEPRA_DATA-driven Solar NAEPP/NAPPP rates (320u/500u), strict 5-host HTTPS URL allowlist, and SECOND_METER_REGULATION constants', () => {
+    expect(NET_BILLING_NAEPP_RATE).toBe(NEPRA_DATA.tariffs.solar.netBillingNaeppRatePaisa / 100);
+    expect(NET_BILLING_NAEPP_RATE).toBe(8.13);
+    expect(LEGACY_NET_METERING_NAPPP_RATE).toBe(
+      NEPRA_DATA.tariffs.solar.legacyNetMeteringNapppRatePaisa / 100
+    );
+    expect(LEGACY_NET_METERING_NAPPP_RATE).toBe(25.32);
+
+    // Legacy solar surplus export credit @ 25.32 NAPPP:
+    // 5 kW, 4 MDI, 120 peak, 260 off-peak in -> 320u export = 680280 paisa (Rs 6,802.80); 500u export = 224520 paisa (Rs 2,245.20)
+    const { tou, solar } = NEPRA_DATA.tariffs;
+    const expectedFixed = Math.round(
+      Math.max(5 * tou.fixedChargeLoadRatio, 4) * tou.fixedChargePerKwPaisa
+    );
+    const expectedPeak = 120 * tou.peakRatePaisa;
+
+    const solar320 = compareSolarRegimes({
+      sanctionedLoadKw: 5,
+      mdiKw: 4,
+      peakImportUnits: 120,
+      offPeakImportUnits: 260,
+      offPeakExportUnits: 320,
+      installedBeforeFeb9_2026: true
+    });
+    expect(solar320.legacyNetMetering.napppBuybackRatePaisa).toBe(
+      solar.legacyNetMeteringNapppRatePaisa
+    );
+    expect(solar320.legacyNetMetering.surplusExportCreditPaisa).toBe(
+      (320 - 260) * solar.legacyNetMeteringNapppRatePaisa
+    );
+    expect(solar320.legacyNetMetering.netPayablePaisa).toBe(
+      expectedFixed + expectedPeak - (320 - 260) * solar.legacyNetMeteringNapppRatePaisa
+    );
+    expect(solar320.legacyNetMetering.netPayablePaisa).toBe(680280);
+
+    const solar500 = compareSolarRegimes({
+      sanctionedLoadKw: 5,
+      mdiKw: 4,
+      peakImportUnits: 120,
+      offPeakImportUnits: 260,
+      offPeakExportUnits: 500,
+      installedBeforeFeb9_2026: true
+    });
+    expect(solar500.legacyNetMetering.surplusExportCreditPaisa).toBe(
+      (500 - 260) * solar.legacyNetMeteringNapppRatePaisa
+    );
+    expect(solar500.legacyNetMetering.netPayablePaisa).toBe(
+      expectedFixed + expectedPeak - (500 - 260) * solar.legacyNetMeteringNapppRatePaisa
+    );
+    expect(solar500.legacyNetMetering.netPayablePaisa).toBe(224520);
+
+    // Strict 5-host HTTPS allowlist via new URL().hostname.toLowerCase()
+    expect(OFFICIAL_QR_URL_ALLOWLIST).toEqual(NEPRA_DATA.csmRules.officialAllowlistedHosts);
+    expect(OFFICIAL_QR_URL_ALLOWLIST).toEqual([
+      'css.pitc.com.pk',
+      'bill.pitc.com.pk',
+      'ccms.pitc.com.pk',
+      'ke.com.pk',
+      'www.ke.com.pk'
+    ]);
+
+    for (const host of OFFICIAL_QR_URL_ALLOWLIST) {
+      const upperRes = verifySubsidyUrlOrMessage(`https://${host.toUpperCase()}/bill`);
+      expect(upperRes.verdict).toBe('SAFE_OFFICIAL');
+      expect(upperRes.allowlistedHostMatched).toBe(host);
+
+      // http: rejected
+      const httpRes = verifySubsidyUrlOrMessage(`http://${host}/bill`);
+      expect(httpRes.verdict).toBe('SUSPICIOUS_SCAM');
+    }
+
+    // Trailing sentence punctuation parsed cleanly
+    const sentencePunct = verifySubsidyUrlOrMessage('Verify at https://css.pitc.com.pk/bill.');
+    expect(sentencePunct.verdict).toBe('SAFE_OFFICIAL');
+    expect(sentencePunct.allowlistedHostMatched).toBe('css.pitc.com.pk');
+
+    const parenPunct = verifySubsidyUrlOrMessage('Check (https://www.ke.com.pk/tariff), thanks!');
+    expect(parenPunct.verdict).toBe('SAFE_OFFICIAL');
+    expect(parenPunct.allowlistedHostMatched).toBe('www.ke.com.pk');
+
+    // Embedded credentials & lookalike hosts rejected
+    expect(verifySubsidyUrlOrMessage('https://css.pitc.com.pk@evil.com/bill').verdict).toBe(
+      'SUSPICIOUS_SCAM'
+    );
+    expect(verifySubsidyUrlOrMessage('https://user:pass@css.pitc.com.pk/bill').verdict).toBe(
+      'SUSPICIOUS_SCAM'
+    );
+    expect(verifySubsidyUrlOrMessage('https://css.pitc.com.pk.evil.com/bill').verdict).toBe(
+      'SUSPICIOUS_SCAM'
+    );
+
+    // SECOND_METER_REGULATION reads directly from NEPRA_DATA.csmRules.secondMeter
+    expect(SECOND_METER_REGULATION.affidavitStampDutyPaisa).toBe(
+      NEPRA_DATA.csmRules.secondMeter.affidavitStampDutyPaisa
+    );
+    expect(SECOND_METER_REGULATION.urgentFeesPaisa.singlePhase).toBe(
+      NEPRA_DATA.csmRules.secondMeter.urgentFeesPaisa.singlePhase
+    );
+    expect(SECOND_METER_REGULATION.urgentFeesPaisa.threePhase).toBe(
+      NEPRA_DATA.csmRules.secondMeter.urgentFeesPaisa.threePhase
+    );
+    expect(SECOND_METER_REGULATION.statutoryEligibilityRules.map((r) => r.clause)).toEqual([
+      'CSM 2.8.2(a)(i)',
+      'CSM 2.8.2(a)(ii)',
+      'CSM 2.8.2(a)(iii)',
+      'CSM 2.8.2(a)(iv)',
+      'CSM 2.8.2(a)(v)'
+    ]);
   });
 });
 

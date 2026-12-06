@@ -12,13 +12,15 @@ const DEFAULT_RATE_LIMIT_MAX = 12;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
 
-const ALLOWED_ORIGIN_PATTERNS = [
-  /^http:\/\/localhost(?::\d{1,5})?$/,
-  /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/,
-  /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*pages\.dev$/
+const PROD_ORIGIN_PATTERN =
+  /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)?haqguard\.pages\.dev$/;
+const DEV_ORIGIN_PATTERNS = [
+  /^http:\/\/localhost:5173$/,
+  /^http:\/\/127\.0\.0\.1:5173$/
 ];
 
 export interface WorkerEnv {
+  ENVIRONMENT?: string;
   GEMINI_MODEL?: string;
   MAX_BODY_BYTES?: string;
   GEMINI_API_KEY?: string;
@@ -113,7 +115,13 @@ const globalInFlightDedupe = new Map<string, Promise<DedupePayload>>();
 
 export function isOriginAllowed(origin: string | null, env: WorkerEnv): boolean {
   if (!origin) return true;
-  if (ALLOWED_ORIGIN_PATTERNS.some((pattern) => pattern.test(origin))) {
+  if (PROD_ORIGIN_PATTERN.test(origin)) {
+    return true;
+  }
+  if (
+    env.ENVIRONMENT !== 'production' &&
+    DEV_ORIGIN_PATTERNS.some((pattern) => pattern.test(origin))
+  ) {
     return true;
   }
   if (env.ALLOWED_ORIGINS) {
@@ -586,6 +594,7 @@ export async function handleWorkerRequest(
     const url = new URL(request.url);
 
     if (request.method === 'GET' && (url.pathname === '/api/health' || url.pathname === '/health')) {
+      const maxBytes = Number(env.MAX_BODY_BYTES ?? MAX_BODY_BYTES);
       return jsonResponse(
         {
           status: 'ok',
@@ -593,7 +602,9 @@ export async function handleWorkerRequest(
           service: 'haqguard-vision-worker',
           sro: APP_INFO.sro,
           model: env.GEMINI_MODEL ?? 'gemini-3.1-flash-lite',
-          maxBodyBytes: Number(env.MAX_BODY_BYTES ?? MAX_BODY_BYTES),
+          hasServerKey: Boolean(env.GEMINI_API_KEY),
+          maxBytes,
+          maxBodyBytes: maxBytes,
           nodeCompatReady: typeof Buffer.from === 'function',
           turnstileEnabled: Boolean(env.TURNSTILE_SECRET)
         },
@@ -681,10 +692,11 @@ export async function handleWorkerRequest(
         return jsonResponse(
           {
             ok: false,
-            fallbackMode: 'manual',
-            error: 'Missing Gemini API key; supply BYOK header or use Zero-AI manual mode.'
+            error: 'SERVER_KEY_UNCONFIGURED',
+            fallback: 'BYOK_OR_MANUAL',
+            fallbackMode: 'manual'
           },
-          400,
+          503,
           origin,
           env
         );

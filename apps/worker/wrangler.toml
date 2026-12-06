@@ -6,3 +6,8 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 MAX_BODY_BYTES = "350000"
+
+[env.production.vars]
+ENVIRONMENT = "production"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+MAX_BODY_BYTES = "350000"

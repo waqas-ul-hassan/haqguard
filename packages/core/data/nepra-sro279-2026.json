@@ -71,6 +71,14 @@
       "fixedChargeLoadRatio": 0.5,
       "fcSurchargePaisaPerUnit": 323,
       "minCharge3PhPaisa": 15000
+    },
+    "solar": {
+      "netBillingNaeppRatePaisa": 813,
+      "legacyNetMeteringNapppRatePaisa": 2532,
+      "netBillingSro": "S.R.O. 251(I)/2026",
+      "netBillingContractYears": 5,
+      "legacyContractYears": 7,
+      "legacySros": ["S.R.O. 892/2015", "S.R.O. 547(I)/2026"]
     }
   },
   "taxesAndSurcharges": {
@@ -108,7 +116,20 @@
       { "maxArrearPaisa": 100000000, "feePaisa": 400000 },
       { "maxArrearPaisa": null, "feePaisa": 1000000 }
     ],
-    "officialAllowlistedHosts": ["css.pitc.com.pk", "ccms.pitc.com.pk"],
+    "officialAllowlistedHosts": [
+      "css.pitc.com.pk",
+      "bill.pitc.com.pk",
+      "ccms.pitc.com.pk",
+      "ke.com.pk",
+      "www.ke.com.pk"
+    ],
+    "secondMeter": {
+      "affidavitStampDutyPaisa": 5000,
+      "urgentFeesPaisa": {
+        "singlePhase": 1500000,
+        "threePhase": 3000000
+      }
+    },
     "shortenerHosts": [
       "bit.ly",
       "tinyurl.com",

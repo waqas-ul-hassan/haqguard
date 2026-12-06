@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SmsHandoffModal, generateQrMatrix } from '../components/SmsHandoffModal.js';
+import { SmsHandoffModal, generateQrMatrix, resolveSmsShortcode } from '../components/SmsHandoffModal.js';
 import {
   BLOB_REVOKE_DELAY_MS,
   MAX_HANDOFF_URL_LENGTH,
@@ -324,5 +324,95 @@ describe('SmsHandoffModal & Offline ISO/IEC 18004 QR Generator', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('R3 & R5.3: switches SMS shortcode 8119 (KE) vs 8118 (PITC), uses sm:inset-0 sm:m-auto, and keeps <dialog> mounted without JSX open attribute', async () => {
+    expect(resolveSmsShortcode('KE')).toBe('8119');
+    expect(resolveSmsShortcode('IESCO')).toBe('8118');
+    expect(resolveSmsShortcode('PESCO')).toBe('8118');
+
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    const showModalSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    const closeSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    });
+    HTMLDialogElement.prototype.showModal = showModalSpy;
+    HTMLDialogElement.prototype.close = closeSpy;
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(SmsHandoffModal, {
+            isOpen: false,
+            recipient: '8118',
+            utility: 'KE',
+            body: 'KE 0400012345678',
+            locale: 'en',
+            onClose: () => {}
+          })
+        );
+      });
+
+      const dialog = container.querySelector('[data-testid="sms-handoff-modal"]') as HTMLDialogElement;
+      expect(dialog).not.toBeNull();
+      expect(dialog.hasAttribute('open')).toBe(false);
+      expect(dialog.className).toContain('sm:inset-0');
+      expect(dialog.className).toContain('sm:m-auto');
+      expect(dialog.className).not.toContain('sm:inset-auto');
+
+      // Open with KE utility -> resolves 8119 (even if fallback recipient was 8118)
+      await act(async () => {
+        root.render(
+          createElement(SmsHandoffModal, {
+            isOpen: true,
+            recipient: '8118',
+            utility: 'KE',
+            body: 'KE 0400012345678',
+            locale: 'en',
+            onClose: () => {}
+          })
+        );
+      });
+      expect(showModalSpy).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('bdi[dir="ltr"]')?.textContent).toBe('8119');
+      expect(container.querySelector('a[href^="sms:8119?body="]')).not.toBeNull();
+
+      // Switch to IESCO -> resolves 8118
+      await act(async () => {
+        root.render(
+          createElement(SmsHandoffModal, {
+            isOpen: true,
+            recipient: '8119',
+            utility: 'IESCO',
+            body: 'BILL 12345678901234',
+            locale: 'en',
+            onClose: () => {}
+          })
+        );
+      });
+      expect(container.querySelector('bdi[dir="ltr"]')?.textContent).toBe('8118');
+      expect(container.querySelector('a[href^="sms:8118?body="]')).not.toBeNull();
+
+      // Close -> invokes close()
+      await act(async () => {
+        root.render(
+          createElement(SmsHandoffModal, {
+            isOpen: false,
+            recipient: '8118',
+            utility: 'IESCO',
+            body: 'BILL 12345678901234',
+            locale: 'en',
+            onClose: () => {}
+          })
+        );
+      });
+      expect(closeSpy).toHaveBeenCalled();
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+    }
   });
 });

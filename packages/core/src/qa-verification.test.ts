@@ -41,19 +41,19 @@ describe('FinTech Verification Checks #1–#6 (@haqguard/core)', () => {
     expect(u200.energyCostPaisa).toBe(200 * 2891);
     expect(u200.fixedChargePaisa).toBe(30000);
     expect(u200.fcSurchargePaisa).toBe(200 * 323);
-    expect(u200.electricityDutyPaisa).toBe(9123);
-    expect(u200.gstPaisa).toBe(122746);
-    expect(u200.totalPayablePaisa).toBe(804669);
+    expect(u200.electricityDutyPaisa).toBe(0);
+    expect(u200.gstPaisa).toBe(121104);
+    expect(u200.totalPayablePaisa).toBe(793904);
 
     const u201 = calculateBill(makeBaseInput({ billedUnits: 201, sanctionedLoadKw: 1 }));
     expect(u201.category).toBe('unprotected');
     expect(u201.energyCostPaisa).toBe(201 * 3310);
     expect(u201.fixedChargePaisa).toBe(35000);
     expect(u201.fcSurchargePaisa).toBe(201 * 323);
-    expect(u201.electricityDutyPaisa).toBe(10505);
-    expect(u201.gstPaisa).toBe(139633);
-    expect(u201.totalPayablePaisa).toBe(915371);
-    expect(u201.totalPayablePaisa - u200.totalPayablePaisa).toBe(110702);
+    expect(u201.electricityDutyPaisa).toBe(0);
+    expect(u201.gstPaisa).toBe(137742);
+    expect(u201.totalPayablePaisa).toBe(902975);
+    expect(u201.totalPayablePaisa - u200.totalPayablePaisa).toBe(109071);
   });
 
   it('Check #2: Protected 180u telescopic benefit and single 201u month in 6-month lookback flip', () => {
@@ -69,7 +69,7 @@ describe('FinTech Verification Checks #1–#6 (@haqguard/core)', () => {
     expect(p180.energyCostPaisa).toBe(100 * 1054 + 80 * 1301);
     expect(p180.fixedChargePaisa).toBe(30000);
     expect(p180.fcSurchargePaisa).toBe(180 * 43);
-    expect(p180.totalPayablePaisa).toBe(295958);
+    expect(p180.totalPayablePaisa).toBe(291720);
 
     const brokenHistory = calculateBill(
       makeBaseInput({
@@ -81,7 +81,7 @@ describe('FinTech Verification Checks #1–#6 (@haqguard/core)', () => {
     );
     expect(brokenHistory.category).toBe('unprotected');
     expect(brokenHistory.energyCostPaisa).toBe(180 * 2891);
-    expect(brokenHistory.totalPayablePaisa).toBe(727796);
+    expect(brokenHistory.totalPayablePaisa).toBe(718054);
   });
 
   it('Check #3: Pro-Rata >30-Day Trap (218u / 35d -> 186.9u Protected) & unlocks complaint gate', () => {

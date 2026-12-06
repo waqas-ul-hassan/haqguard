@@ -48,12 +48,19 @@ describe('CSM Nov 2025 Edge-Case Rules, CDD Fusion, Firewall & i18n Parity', () 
 
     expect(result.input.referenceNumber).toBe('12345678901234');
     expect(result.comparison.expected.normalizedUnits30d).toBe(186.9);
+    expect(result.comparison.expected.carryForwardUnits).toBe(32);
+    expect(result.comparison.expected.includeProvincialED).toBe(false);
     expect(result.comparison.expected.category).toBe('protected');
     expect(result.comparison.protectedStatusLostByDaysTrap).toBe(true);
     expect(result.comparison.proRataOverchargePaisa).toBeGreaterThan(400_000);
     expect(result.comparison.ptvViolationPaisa).toBe(3500);
     expect(result.complaintGate.complaintLocked).toBe(false);
-    expect(result.trace.find((t) => t.step === 'check_csm_prorata')?.status).toBe('flag');
+    const proRataStep = result.trace.find((t) => t.step === 'check_csm_prorata');
+    expect(proRataStep?.status).toBe('flag');
+    expect(proRataStep?.output.carryForwardUnits).toBe(32);
+    expect(
+      result.findings.find((f) => f.ruleId === 'CSM_6_1_1_1_PRO_RATA')?.summaryEn
+    ).toContain('32 carry-forward units');
   });
 
   it('disambiguates Wall-Meter Inflation, 5/6-digit Rollover, Mid-Month MCO, and Typo', () => {

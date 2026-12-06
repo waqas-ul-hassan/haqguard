@@ -196,4 +196,115 @@ describe('NEPRA S.R.O. 279(I)/2026 Regulatory Schedule & Integer-Paisa Math', ()
     expect(ptvAudit.expected.ptvFeePaisa).toBe(0);
     expect(ptvAudit.ptvViolationPaisa).toBe(3500);
   });
+
+  it('R4.2: defaults includeProvincialED to false, applies variable-only 1.5% ED when enabled, enforces Protected Rs 0.43/u FC surcharge, CSM 6.1.1.1 Math.floor + carryForwardUnits, and 0u fixed/min charges', () => {
+    // 1) includeProvincialED defaults to false (0 ED)
+    const defaultBill = calculateBill(
+      makeInput({ billedUnits: 180, sanctionedLoadKw: 3, fpaPkrPerUnit: 1.5, qtaPkrPerUnit: -0.5 })
+    );
+    expect(defaultBill.includeProvincialED).toBe(false);
+    expect(defaultBill.electricityDutyPaisa).toBe(0);
+
+    // 2) When includeProvincialED: true, ED applies strictly to variable energy + FPA + QTA (never fixed charges)
+    const edLowLoad = calculateBill(
+      makeInput({
+        billedUnits: 180,
+        sanctionedLoadKw: 1,
+        fpaPkrPerUnit: 1.5,
+        qtaPkrPerUnit: -0.5,
+        includeProvincialED: true
+      })
+    );
+    const edHighLoad = calculateBill(
+      makeInput({
+        billedUnits: 180,
+        sanctionedLoadKw: 4,
+        fpaPkrPerUnit: 1.5,
+        qtaPkrPerUnit: -0.5,
+        includeProvincialED: true
+      })
+    );
+    const expectedVarBase = edLowLoad.energyCostPaisa + edLowLoad.fpaPaisa + edLowLoad.qtaPaisa;
+    const expectedEd = Math.round(
+      (expectedVarBase * NEPRA_DATA.taxesAndSurcharges.electricityDutyBps) / 10000
+    );
+    expect(edLowLoad.includeProvincialED).toBe(true);
+    expect(edLowLoad.electricityDutyPaisa).toBe(expectedEd);
+    expect(edHighLoad.fixedChargePaisa).toBeGreaterThan(edLowLoad.fixedChargePaisa);
+    expect(edHighLoad.electricityDutyPaisa).toBe(edLowLoad.electricityDutyPaisa);
+
+    // 3) Protected Rs 0.43/u FC surcharge from NEPRA_DATA
+    const protectedBill = calculateBill(
+      makeInput({ billedUnits: 160, hasSixMonthProtectedHistory: true, sanctionedLoadKw: 1 })
+    );
+    expect(protectedBill.category).toBe('protected');
+    expect(protectedBill.fcSurchargePaisa).toBe(
+      160 * NEPRA_DATA.tariffs.protected.fcSurchargePaisaPerUnit
+    );
+
+    // 4) CSM 6.1.1.1 Math.floor + carryForwardUnits
+    // 234u / 35d -> 200.57 -> Math.floor = 200 -> remains Protected, carryForwardUnits = 34
+    const edge234 = calculateBill(
+      makeInput({ billedUnits: 234, billingDays: 35, hasSixMonthProtectedHistory: true })
+    );
+    expect(edge234.category).toBe('protected');
+    expect(edge234.carryForwardUnits).toBe(34);
+
+    // 218u / 35d -> normalizedUnits30d = 186.9, Math.floor = 186, carryForwardUnits = 32
+    const edge218 = calculateBill(
+      makeInput({ billedUnits: 218, billingDays: 35, hasSixMonthProtectedHistory: true })
+    );
+    expect(edge218.category).toBe('protected');
+    expect(edge218.normalizedUnits30d).toBe(186.9);
+    expect(edge218.carryForwardUnits).toBe(32);
+
+    // Standard 30-day cycle -> carryForwardUnits = 0
+    expect(protectedBill.carryForwardUnits).toBe(0);
+
+    // 5) 0u Lifeline (Rs 75 1Ph / Rs 150 3Ph) vs Protected (Rs 200/kW) / Unprotected (Rs 275/kW) with 0 ED
+    const zeroLl1Ph = calculateBill(
+      makeInput({
+        billedUnits: 0,
+        sanctionedLoadKw: 1,
+        phase: 1,
+        twelveMonthMaxUnits: 0,
+        includeProvincialED: true
+      })
+    );
+    expect(zeroLl1Ph.category).toBe('lifeline');
+    expect(zeroLl1Ph.fixedChargePaisa).toBe(NEPRA_DATA.tariffs.lifeline.fixedChargePerKwPaisa);
+    expect(zeroLl1Ph.minChargeTopUpPaisa).toBe(NEPRA_DATA.tariffs.lifeline.minCharge1PhPaisa);
+    expect(zeroLl1Ph.electricityDutyPaisa).toBe(0);
+
+    // Note: phase 3 disqualifies Lifeline per requiredPhase=1, so verify 3Ph Lifeline/Unprotected minCharge & Protected/Unprotected 0u fixed charges
+    const zeroProtected = calculateBill(
+      makeInput({
+        billedUnits: 0,
+        sanctionedLoadKw: 2,
+        phase: 1,
+        hasSixMonthProtectedHistory: true,
+        includeProvincialED: true
+      })
+    );
+    expect(zeroProtected.category).toBe('protected');
+    expect(zeroProtected.fixedChargePaisa).toBe(
+      2 * NEPRA_DATA.tariffs.protected.slabs[0]!.fixedChargePerKwPaisa
+    );
+    expect(zeroProtected.electricityDutyPaisa).toBe(0);
+
+    const zeroUnprotected1Ph = calculateBill(
+      makeInput({
+        billedUnits: 0,
+        sanctionedLoadKw: 2,
+        phase: 1,
+        hasSixMonthProtectedHistory: false,
+        includeProvincialED: true
+      })
+    );
+    expect(zeroUnprotected1Ph.category).toBe('unprotected');
+    expect(zeroUnprotected1Ph.fixedChargePaisa).toBe(
+      2 * NEPRA_DATA.tariffs.unprotected.slabs[0]!.fixedChargePerKwPaisa
+    );
+    expect(zeroUnprotected1Ph.electricityDutyPaisa).toBe(0);
+  });
 });

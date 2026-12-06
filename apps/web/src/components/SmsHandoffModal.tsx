@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { SupportedLocale } from '@haqguard/core';
+import {
+  NEPRA_DATA,
+  getUtilityInfo,
+  type SupportedLocale,
+  type UtilityCode
+} from '@haqguard/core';
 import { Check, Copy, MessageSquare, QrCode, X } from 'lucide-react';
 import { BdiNum } from './Bdi.js';
 import { buildSmsUri, copyTextToClipboard } from '../lib/protocolLinks.js';
@@ -8,8 +13,26 @@ export interface SmsHandoffModalProps {
   isOpen: boolean;
   recipient: string;
   body: string;
+  utility?: UtilityCode;
   locale?: SupportedLocale;
   onClose: () => void;
+}
+
+export function resolveSmsShortcode(utility?: UtilityCode, fallbackRecipient?: string): string {
+  if (utility === 'KE') {
+    return NEPRA_DATA.csmRules.officialKeSms;
+  }
+  if (utility) {
+    const info = getUtilityInfo(utility);
+    if (info.system === 'pitc') {
+      return info.smsShortcode ?? NEPRA_DATA.csmRules.officialPitcSms;
+    }
+    if (info.smsShortcode) {
+      return info.smsShortcode;
+    }
+  }
+  const cleanedFallback = fallbackRecipient?.replace(/[^\d+]/g, '') ?? '';
+  return cleanedFallback || NEPRA_DATA.csmRules.officialPitcSms;
 }
 
 // ISO/IEC 18004 Table 9 — ECC Level L (Versions 1..20)
@@ -467,6 +490,7 @@ export function SmsHandoffModal({
   isOpen,
   recipient,
   body,
+  utility,
   locale = 'en',
   onClose
 }: SmsHandoffModalProps) {
@@ -474,11 +498,14 @@ export function SmsHandoffModal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<'number' | 'message' | null>(null);
 
-  const cleanRecipient = recipient.replace(/[^\d+]/g, '');
+  const cleanRecipient = resolveSmsShortcode(utility, recipient);
   const smstoPayload = `SMSTO:${cleanRecipient}:${body}`;
   const fallbackSmsUri = buildSmsUri(cleanRecipient, body, 'android');
 
   const qrData = useMemo(() => {
+    if (!isOpen) {
+      return { totalSize: 29, pathD: '' };
+    }
     const matrix = generateQrMatrix(smstoPayload);
     const size = matrix.length;
     const totalSize = size + QR_QUIET_ZONE_MODULES * 2;
@@ -494,7 +521,7 @@ export function SmsHandoffModal({
       totalSize,
       pathD: commands.join('')
     };
-  }, [smstoPayload]);
+  }, [isOpen, smstoPayload]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -526,10 +553,6 @@ export function SmsHandoffModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen) {
-    return null;
-  }
-
   async function handleCopy(target: 'number' | 'message', value: string) {
     const ok = await copyTextToClipboard(value);
     if (ok) {
@@ -543,7 +566,6 @@ export function SmsHandoffModal({
   return (
     <dialog
       ref={dialogRef}
-      open={isOpen}
       role="dialog"
       aria-modal="true"
       aria-labelledby="sms-handoff-modal-title"
@@ -552,14 +574,18 @@ export function SmsHandoffModal({
         e.preventDefault();
         onClose();
       }}
+      onClose={() => {
+        if (isOpen) onClose();
+      }}
       onClick={(e) => {
         if (e.target === dialogRef.current) {
           onClose();
         }
       }}
-      className="hg-surface fixed inset-0 z-50 m-auto w-[min(92vw,32rem)] rounded-2xl border-2 p-6 shadow-2xl backdrop:bg-slate-900/60"
+      className="hg-surface fixed inset-x-0 bottom-0 top-auto z-50 mt-auto mb-0 mx-auto max-h-[88dvh] w-full max-w-none overflow-y-auto rounded-t-2xl rounded-b-none border-2 p-6 shadow-2xl backdrop:bg-slate-900/60 sm:inset-0 sm:m-auto sm:max-h-[90vh] sm:w-[min(92vw,32rem)] sm:rounded-2xl"
     >
-      <div className="space-y-4 text-start">
+      {isOpen ? (
+        <div className="space-y-4 text-start">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2">
             <QrCode className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -690,6 +716,7 @@ export function SmsHandoffModal({
           </a>
         </div>
       </div>
+      ) : null}
     </dialog>
   );
 }

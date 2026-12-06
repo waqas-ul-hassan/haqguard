@@ -86,6 +86,38 @@ describe('Live DOM Verification of Checks #25–#30 (@haqguard/web)', () => {
     expect(packet?.textContent).toContain('>93% implementation');
     expect(packet?.textContent).toContain('Rs 0');
 
+    // R5.4: Citizen-Prepared Draft disclaimer appears in Copy 1 (EN + UR) AND Copy 2
+    const enNotice = 'Citizen-Prepared Draft — Consumer Verification Required Before Submission';
+    const urNotice = 'شہری کا تیار کردہ مسودہ — جمع کرانے سے پہلے صارف کی تصدیق لازمی ہے';
+    const packetTextEn = packet?.textContent ?? '';
+    expect(packetTextEn.split(enNotice).length - 1).toBeGreaterThanOrEqual(2);
+    expect(packetTextEn).toContain(urNotice);
+
+    // Also verify Urdu locale renders both Urdu & English draft notices in Copy 1 + Copy 2
+    await act(async () => {
+      root.render(
+        <VaultAndPacketView
+          locale="ur"
+          sunlight={true}
+          input={BILL_PRESETS[0]!.input}
+          audit={audit}
+          stampedPhoto={null}
+          vaultCases={[]}
+          onStampedPhotoChange={() => {}}
+          onOpenApprovalGate={() => {}}
+          onUpdateCaseStatus={async () => {}}
+          onLoadCase={() => {}}
+          onExportBackup={async () => '{}'}
+          onImportBackup={async () => 0}
+          onClearAndExit={async () => {}}
+        />
+      );
+    });
+    const packetTextUr =
+      container.querySelector('[data-testid="bilingual-print-packet"]')?.textContent ?? '';
+    expect(packetTextUr.split(enNotice).length - 1).toBeGreaterThanOrEqual(2);
+    expect(packetTextUr.split(urNotice).length - 1).toBeGreaterThanOrEqual(2);
+
     const sealSvg = packet?.querySelector('[data-testid="integrity-seal-svg"]');
     expect(sealSvg?.textContent).toContain(audit.sealCode);
     expect(sealSvg?.querySelector('rect')?.getAttribute('fill')).toBe('#ffffff');

@@ -14,7 +14,9 @@ export interface BillCalculationBreakdown {
   billingDays: number;
   proRataApplied: boolean;
   normalizedUnits30d: number;
+  carryForwardUnits: number;
   billedUnits: number;
+  includeProvincialED: boolean;
   lineItems: TariffLineItem[];
   energyCostPaisa: number;
   fixedChargePaisa: number;
@@ -119,12 +121,17 @@ function calculateBreakdownCore(
   const standardDays = csmRules.standardBillingDays;
   const effectiveProRata = useProRata && input.billingDays > standardDays;
   const proRataRatio = effectiveProRata ? input.billingDays / standardDays : 1;
-  const normalizedUnits30d = effectiveProRata
+  const rawNormalized30d = effectiveProRata
     ? (input.billedUnits * standardDays) / input.billingDays
     : input.billedUnits;
 
-  const lookupUnits = Math.ceil(normalizedUnits30d);
-  const category = resolveTariffCategory(input, normalizedUnits30d);
+  const lookupUnits = effectiveProRata
+    ? Math.floor(rawNormalized30d)
+    : Math.ceil(rawNormalized30d);
+  const carryForwardUnits = effectiveProRata
+    ? Math.max(0, Math.round(input.billedUnits - Math.floor(rawNormalized30d)))
+    : 0;
+  const category = resolveTariffCategory(input, lookupUnits);
 
   const lineItems: TariffLineItem[] = [];
   let energyCostPaisa = 0;
@@ -174,7 +181,8 @@ function calculateBreakdownCore(
     fixedChargePaisa = tariffs.lifeline.fixedChargePerKwPaisa;
     fcRatePerUnit = tariffs.lifeline.fcSurchargePaisaPerUnit;
     slabLabel = `Lifeline ${slab.label}`;
-    minChargeApplicablePaisa = tariffs.lifeline.minCharge1PhPaisa;
+    minChargeApplicablePaisa =
+      input.phase === 3 ? tariffs.lifeline.minCharge3PhPaisa : tariffs.lifeline.minCharge1PhPaisa;
 
     lineItems.push({
       label: `Lifeline (${slab.label})`,
@@ -256,17 +264,21 @@ function calculateBreakdownCore(
   const fpaPaisa = Math.round(totalUnitsForSurcharges * input.fpaPkrPerUnit * 100);
   const qtaPaisa = Math.round(totalUnitsForSurcharges * input.qtaPkrPerUnit * 100);
 
-  const electricityDutyBasePaisa = Math.max(
-    0,
-    energyCostPaisa + fixedChargePaisa + minChargeTopUpPaisa + fpaPaisa + qtaPaisa
-  );
-  const electricityDutyPaisa = Math.round(
-    (electricityDutyBasePaisa * taxesAndSurcharges.electricityDutyBps) / 10000
-  );
+  const includeProvincialED = Boolean(input.includeProvincialED);
+  const electricityDutyBasePaisa = Math.max(0, energyCostPaisa + fpaPaisa + qtaPaisa);
+  const electricityDutyPaisa = includeProvincialED
+    ? Math.round((electricityDutyBasePaisa * taxesAndSurcharges.electricityDutyBps) / 10000)
+    : 0;
 
   const gstBasePaisa = Math.max(
     0,
-    electricityDutyBasePaisa + fcSurchargePaisa + electricityDutyPaisa
+    energyCostPaisa +
+      fixedChargePaisa +
+      minChargeTopUpPaisa +
+      fpaPaisa +
+      qtaPaisa +
+      fcSurchargePaisa +
+      electricityDutyPaisa
   );
   const gstPaisa = Math.round((gstBasePaisa * taxesAndSurcharges.gstBps) / 10000);
 
@@ -280,7 +292,7 @@ function calculateBreakdownCore(
       : 0;
 
   const ptvFeePaisa = taxesAndSurcharges.ptvFeePaisa;
-  const muctPaisa = resolveMuctPaisa(normalizedUnits30d, input);
+  const muctPaisa = resolveMuctPaisa(rawNormalized30d, input);
   const adjPaisa = input.adjPaisa ?? 0;
 
   const totalPayablePaisa = Math.max(
@@ -293,8 +305,10 @@ function calculateBreakdownCore(
     slabLabel,
     billingDays: input.billingDays,
     proRataApplied: effectiveProRata,
-    normalizedUnits30d: Number(normalizedUnits30d.toFixed(1)),
+    normalizedUnits30d: Number(rawNormalized30d.toFixed(1)),
+    carryForwardUnits,
     billedUnits: input.billedUnits,
+    includeProvincialED,
     lineItems,
     energyCostPaisa,
     fixedChargePaisa,

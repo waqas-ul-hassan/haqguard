@@ -1015,6 +1015,9 @@ export function VaultAndPacketView({
                 <div className="font-bold uppercase">
                   Copy 1 — Application to Sub-Divisional Officer (SDO), {audit.utilityInfo.code}
                 </div>
+                <p className="text-[11px] font-semibold">
+                  Citizen-Prepared Draft — Consumer Verification Required Before Submission
+                </p>
                 <p>
                   <strong>Consumer Reference No.:</strong> <BdiNum>{input.referenceNumber || 'N/A'}</BdiNum>{' '}
                   | <strong>Month:</strong> <BdiNum>{input.billingMonth}</BdiNum>
@@ -1045,6 +1048,9 @@ export function VaultAndPacketView({
                 <div className="font-bold">
                   کاپی 1 — درخواست برائے ایس ڈی او (SDO)، {audit.utilityInfo.nameUr}
                 </div>
+                <p className="text-[11px] font-semibold">
+                  شہری کا تیار کردہ مسودہ — جمع کرانے سے پہلے صارف کی تصدیق لازمی ہے
+                </p>
                 <p>
                   <strong>ریفرنس نمبر:</strong> <BdiNum>{input.referenceNumber || 'موجود نہیں'}</BdiNum>{' '}
                   | <strong>بل مہینہ:</strong> <BdiNum>{input.billingMonth}</BdiNum>
@@ -1094,9 +1100,18 @@ export function VaultAndPacketView({
                 <div className="space-y-1">
                   <div className="text-sm font-extrabold">{t.sdoDiaryBoxTitle}</div>
                   <div className="text-xs">
-                    {isUrdu
-                      ? 'کاپی 2 — صارف کی رسید (ڈائری نمبر اور وصولی مہر)'
-                      : 'Copy 2 — Consumer Receipt (Diary No. & Receiving Stamp)'}{' '}
+                    {isUrdu ? (
+                      <>
+                        کاپی 2 — صارف کی رسید (ڈائری نمبر اور وصولی مہر) — شہری کا تیار کردہ مسودہ — جمع کرانے سے پہلے صارف کی تصدیق لازمی ہے —{' '}
+                        <span dir="ltr">
+                          Citizen-Prepared Draft — Consumer Verification Required Before Submission
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        Copy 2 — Consumer Receipt (Diary No. &amp; Receiving Stamp) — Citizen-Prepared Draft — Consumer Verification Required Before Submission
+                      </>
+                    )}{' '}
                     • <BdiNum>{audit.sealCode}</BdiNum>
                   </div>
                 </div>
@@ -1449,6 +1464,7 @@ export function VaultAndPacketView({
 
       <SmsHandoffModal
         isOpen={smsModalOpen}
+        utility={audit.utilityInfo.code}
         recipient={audit.escalation.utility.smsShortcode ?? '8118'}
         body={smsBody}
         locale={locale}

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   CSM_682_INSTALLMENT_PRESETS,
   CSM_853_RCO_PRESETS,
+  NET_BILLING_NAEPP_RATE,
   QR_SCAM_PRESETS,
   auditInstallmentMarkup,
   auditPaymentCutoff,
@@ -67,7 +68,7 @@ export function CsmToolsView({ locale, input, onChangeInput }: CsmToolsViewProps
   // 5. Solar Net-Billing & ToU state
   const [solarLoadKw, setSolarLoadKw] = useState(String(Math.max(5, input.sanctionedLoadKw)));
   const [proposedSolarKw, setProposedSolarKw] = useState(String(Math.max(5, input.sanctionedLoadKw)));
-  const [naeppBuybackRate, setNaeppBuybackRate] = useState('8.13');
+  const [naeppBuybackRate, setNaeppBuybackRate] = useState(() => String(NET_BILLING_NAEPP_RATE));
   const [solarMdiKw, setSolarMdiKw] = useState('4');
   const [solarPeakImport, setSolarPeakImport] = useState('120');
   const [solarOffPeakImport, setSolarOffPeakImport] = useState('260');
@@ -185,7 +186,7 @@ export function CsmToolsView({ locale, input, onChangeInput }: CsmToolsViewProps
         peakImportUnits: Math.max(0, parseNumericInput(solarPeakImport) ?? 0),
         offPeakImportUnits: Math.max(0, parseNumericInput(solarOffPeakImport) ?? 0),
         offPeakExportUnits: Math.max(0, parseNumericInput(solarOffPeakExport) ?? 0),
-        naeppBuybackRatePkrPerUnit: Math.max(0, parseNumericInput(naeppBuybackRate) ?? 8.13),
+        naeppBuybackRatePkrPerUnit: Math.max(0, parseNumericInput(naeppBuybackRate) ?? NET_BILLING_NAEPP_RATE),
         installedBeforeFeb9_2026: grandfathered,
         plannedCapacityModification: capacityMod
       }),
@@ -482,7 +483,7 @@ export function CsmToolsView({ locale, input, onChangeInput }: CsmToolsViewProps
               </div>
               <div className="border-t pt-2 flex items-center justify-between text-sm font-extrabold">
                 <span>{isUrdu ? 'قابلِ ادائیگی بل:' : 'Net Payable:'}</span>
-                <PkrAmount paisa={solarComparison.netBilling2026.netPayablePaisa} />
+                <PkrAmount paisa={solarComparison.netBilling2026.netPayablePaisa} showDecimals />
               </div>
             </div>
 
@@ -512,7 +513,12 @@ export function CsmToolsView({ locale, input, onChangeInput }: CsmToolsViewProps
                 </div>
                 <div>
                   <div className="opacity-75">
-                    {isUrdu ? 'اضافی برآمد کریڈٹ' : 'Surplus Export Credit'}
+                    {isUrdu ? 'اضافی برآمد کریڈٹ (NAPPP)' : 'Surplus Export Credit'} (
+                    <PkrAmount
+                      paisa={solarComparison.legacyNetMetering.napppBuybackRatePaisa}
+                      showDecimals
+                    />
+                    /{isUrdu ? 'یونٹ' : 'u'})
                   </div>
                   <div className="font-bold">
                     -<PkrAmount paisa={solarComparison.legacyNetMetering.surplusExportCreditPaisa} />
@@ -521,7 +527,7 @@ export function CsmToolsView({ locale, input, onChangeInput }: CsmToolsViewProps
               </div>
               <div className="border-t pt-2 flex items-center justify-between text-sm font-extrabold">
                 <span>{isUrdu ? 'قابلِ ادائیگی بل:' : 'Net Payable:'}</span>
-                <PkrAmount paisa={solarComparison.legacyNetMetering.netPayablePaisa} />
+                <PkrAmount paisa={solarComparison.legacyNetMetering.netPayablePaisa} showDecimals />
               </div>
             </div>
           </div>

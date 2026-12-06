@@ -204,7 +204,7 @@ function ActiveDevicePreviewOverlay({ onClose }: { onClose: () => void }) {
   return (
     <div
       data-testid="device-preview-shell"
-      className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100"
+      className="fixed inset-0 z-40 flex flex-col bg-slate-950 text-slate-100"
     >
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-2.5">

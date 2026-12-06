@@ -5,6 +5,7 @@ import {
   calculateSecondMeterPayback,
   computeSixMonthProtectedCliff,
   evaluateEventBreakEvenAndSecondMeterRoi,
+  formatPaisaAsPkr,
   parseNumericInput,
   type BillAuditInput,
   type HaqGuardAuditResult,
@@ -106,6 +107,13 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
   const maxBarPaisa = Math.max(1, roi.sixMonthCliffPenaltyPaisa, roi.backupEventCostPaisa);
   const backupBarPct = Math.round((roi.backupEventCostPaisa / maxBarPaisa) * 100);
   const cliffBarPct = Math.round((roi.sixMonthCliffPenaltyPaisa / maxBarPaisa) * 100);
+  const hasBackupCost = roi.backupEventCostPaisa > 0;
+  const ratioStr = hasBackupCost
+    ? (roi.sixMonthCliffPenaltyPaisa / roi.backupEventCostPaisa).toFixed(1)
+    : '0.0';
+  const netRoiPct = hasBackupCost
+    ? Math.round((roi.netBreakEvenSavingsPaisa / roi.backupEventCostPaisa) * 100)
+    : 0;
 
   return (
     <div className="space-y-6 text-start">
@@ -296,7 +304,9 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="hg-danger-soft rounded-xl border-2 p-4">
               <div className="text-xs font-bold">
-                {isUrdu ? '6 ماہ کا غیر محفوظ نقصان' : '6-Month Unprotected Cliff Loss'}
+                {isUrdu
+                  ? '7 بلوں کا مجموعی اثر (حد تجاوز + 6 ماہ لاک ان)'
+                  : '7-Bill Impact (Breach + 6-Month Lock-In)'}
               </div>
               <div data-testid="fw-cliff-loss" className="mt-1 text-2xl font-extrabold">
                 <PkrAmount paisa={roi.sixMonthCliffPenaltyPaisa} />
@@ -323,13 +333,16 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <span>
                 {isUrdu ? '2 دن بیک اپ بمقابلہ 6 ماہ کلف نقصان' : '2-Day Backup vs 6-Month Cliff Loss'}
               </span>
-              <span className="hg-accent-soft rounded-full border px-2.5 py-0.5">
-                <BdiNum>
-                  {roi.backupEventCostPaisa > 0
-                    ? `${(roi.sixMonthCliffPenaltyPaisa / roi.backupEventCostPaisa).toFixed(1)}x`
-                    : '—'}
-                </BdiNum>{' '}
-                {isUrdu ? 'تناسب' : 'ratio'}
+              <span data-testid="fw-roi-ratio-badge" className="hg-accent-soft rounded-full border px-2.5 py-0.5">
+                {isUrdu ? (
+                  <>
+                    <BdiNum>{ratioStr}x</BdiNum> بچت بمقابلہ لاگت تناسب (<BdiNum>{netRoiPct}%</BdiNum> خالص منافع)
+                  </>
+                ) : (
+                  <>
+                    <BdiNum>{ratioStr}x</BdiNum> Savings-to-Cost Ratio (<BdiNum>{netRoiPct}%</BdiNum> Net ROI)
+                  </>
+                )}
               </span>
             </div>
             <div className="space-y-1.5 text-xs">
@@ -430,11 +443,11 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <label htmlFor="roi-conn" className="mb-1 block text-xs font-bold">
                 {isUrdu ? (
                   <>
-                    نئے میٹر ڈیمانڈ نوٹس لاگت (<BdiNum>Rs</BdiNum>)
+                    معیاری ڈیمانڈ نوٹس (<BdiNum>PKR</BdiNum>)
                   </>
                 ) : (
                   <>
-                    <BdiNum>2nd</BdiNum> Meter Cost (<BdiNum>PKR</BdiNum>)
+                    Standard Demand Notice (<BdiNum>PKR</BdiNum>)
                   </>
                 )}
               </label>
@@ -447,7 +460,7 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
             </div>
             <div>
               <label htmlFor="roi-urgent-tier" className="mb-1 block text-xs font-bold">
-                {isUrdu ? 'ارجنٹ فیس (اختیاری)' : 'Urgent Fee Tier'}
+                {isUrdu ? 'اختیاری ارجنٹ سرچارج' : 'Optional Urgent Surcharge'}
               </label>
               <select
                 id="roi-urgent-tier"
@@ -457,18 +470,56 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
                 }
                 className="hg-surface min-h-[44px] w-full rounded-xl border-2 px-2.5 py-2 text-xs font-semibold"
               >
-                <option value="none">{isUrdu ? 'عام (Rs 0)' : 'Standard (Rs 0)'}</option>
+                <option value="none">
+                  {isUrdu
+                    ? `معیاری (${formatPaisaAsPkr(0, false)})`
+                    : `Standard (${formatPaisaAsPkr(0, false)})`}
+                </option>
                 <option value="single_phase_15k">
-                  {isUrdu ? 'ارجنٹ 1-فیز (Rs 15,000)' : 'Urgent 1-Phase (Rs 15,000)'}
+                  {isUrdu
+                    ? `اختیاری +${formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.singlePhase, false)} ارجنٹ سرچارج (1-فیز)`
+                    : `Optional +${formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.singlePhase, false)} Urgent Surcharge (1-Phase)`}
                 </option>
                 <option value="three_phase_30k">
-                  {isUrdu ? 'ارجنٹ 3-فیز (Rs 30,000)' : 'Urgent 3-Phase (Rs 30,000)'}
+                  {isUrdu
+                    ? `اختیاری +${formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.threePhase, false)} ارجنٹ سرچارج (3-فیز)`
+                    : `Optional +${formatPaisaAsPkr(SECOND_METER_REGULATION.urgentFeesPaisa.threePhase, false)} Urgent Surcharge (3-Phase)`}
                 </option>
               </select>
             </div>
           </div>
 
-          {/* CSM 2.8.2(a) 4-Point Interactive Eligibility Checklist inside Collapsible Drawer (kept mounted in DOM) */}
+          <div
+            data-testid="roi-cost-breakdown"
+            className="hg-surface-alt grid grid-cols-1 gap-2 rounded-xl border p-3 text-xs sm:grid-cols-3"
+          >
+            <div className="flex items-center justify-between gap-2 sm:block">
+              <div className="hg-muted font-semibold">
+                {isUrdu ? 'معیاری ڈیمانڈ نوٹس' : 'Standard Demand Notice'}
+              </div>
+              <div className="font-bold">
+                <PkrAmount paisa={payback24m.connectionCostPaisa} />
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 sm:block">
+              <div className="hg-muted font-semibold">
+                {isUrdu ? 'اختیاری ارجنٹ سرچارج' : 'Optional Urgent Surcharge'}
+              </div>
+              <div className="font-bold">
+                <PkrAmount paisa={payback24m.urgentFeePaisa} />
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 sm:block">
+              <div className="hg-muted font-semibold">
+                {isUrdu ? 'کل ابتدائی لاگت' : 'Total Upfront Cost'}
+              </div>
+              <div className="font-extrabold">
+                <PkrAmount paisa={payback24m.totalUpfrontCostPaisa} />
+              </div>
+            </div>
+          </div>
+
+          {/* CSM 2.8.2(a) 5-Point Interactive Eligibility Checklist inside Collapsible Drawer (kept mounted in DOM) */}
           <div className="hg-surface-alt rounded-xl border p-3.5">
             <button
               type="button"
@@ -483,11 +534,11 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
                 <span>
                   {isUrdu ? (
                     <>
-                      <BdiNum>CSM 2.8.2(a)</BdiNum> <BdiNum>4</BdiNum> نکاتی قانونی اہلیت چیک لسٹ
+                      <BdiNum>CSM 2.8.2(a)</BdiNum> <BdiNum>5</BdiNum> نکاتی قانونی اہلیت چیک لسٹ
                     </>
                   ) : (
                     <>
-                      <BdiNum>CSM 2.8.2(a)</BdiNum> <BdiNum>4</BdiNum>-Point Eligibility Checklist
+                      <BdiNum>CSM 2.8.2(a)</BdiNum> <BdiNum>5</BdiNum>-Point Eligibility Checklist
                     </>
                   )}
                 </span>
@@ -495,11 +546,11 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
               <span className="inline-flex shrink-0 items-center gap-2">
                 <span
                   className={`rounded-full px-2.5 py-0.5 font-extrabold ${
-                    checkedRulesCount === 4 ? 'hg-accent' : 'hg-warn-soft border'
+                    checkedRulesCount === 5 ? 'hg-accent' : 'hg-warn-soft border'
                   }`}
                 >
-                  <BdiNum>{checkedRulesCount}/4</BdiNum>{' '}
-                  {checkedRulesCount === 4
+                  <BdiNum>{checkedRulesCount}/5</BdiNum>{' '}
+                  {checkedRulesCount === 5
                     ? isUrdu
                       ? 'اہل'
                       : 'Eligible'
@@ -534,7 +585,11 @@ export function EventFirewallView({ locale, input, audit }: EventFirewallViewPro
                       }
                     />
                     <span>
-                      {isUrdu ? rule.titleUr : rule.titleEn}{' '}
+                      {!isUrdu && rule.id === 'affidavit_stamp_50'
+                        ? `${formatPaisaAsPkr(SECOND_METER_REGULATION.affidavitStampDutyPaisa, false)} Non-Judicial Stamp Paper Affidavit`
+                        : isUrdu
+                          ? rule.titleUr
+                          : rule.titleEn}{' '}
                       <span className="opacity-70">
                         (<BdiNum>{rule.clause}</BdiNum>)
                       </span>

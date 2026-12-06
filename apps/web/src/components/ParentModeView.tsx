@@ -46,6 +46,7 @@ export function ParentModeView({
   const protectedCap = NEPRA_DATA.tariffs.protected.maxConsecutiveUnits;
   const isOver200 = audit.comparison.expected.normalizedUnits30d > protectedCap;
   const helpline = audit.utilityInfo.smsShortcode === '8118' ? '8118' : '118';
+  const helplines = Array.from(new Set(['118', '8118', '8119', helpline].filter(Boolean)));
 
   function stepUnits(delta: number) {
     const nextUnits = Math.max(0, Math.round(input.billedUnits + delta));
@@ -232,7 +233,7 @@ export function ParentModeView({
                 <Phone className="h-5 w-5 shrink-0 text-[#3730A3]" aria-hidden="true" />
                 <span>{isUrdu ? 'ہیلپ لائن: ' : 'Helpline: '}</span>
                 <BdiNum className="font-black">
-                  {helpline} / 118 / 8118 / 8119
+                  {helplines.join(' / ')}
                 </BdiNum>
               </div>
             </div>
