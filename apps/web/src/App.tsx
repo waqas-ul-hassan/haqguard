@@ -490,7 +490,7 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
               <div
                 aria-label={t.guidedStepsAriaLabel}
                 data-testid="guided-progress-rail"
-                className="hg-surface relative z-20 grid grid-cols-3 rounded-2xl border-2 p-1.5 shadow-sm"
+                className="hg-surface relative z-20 grid grid-cols-3 overflow-hidden rounded-2xl border-2 p-1.5 shadow-sm"
               >
                 <div
                   aria-hidden="true"
@@ -508,14 +508,16 @@ export default function App({ vaultAdapter }: { vaultAdapter?: VaultStorageAdapt
                       type="button"
                       data-testid={`guided-step-${step.num}`}
                       onClick={() => switchTab(step.tab)}
-                      className={`relative z-10 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-extrabold transition-colors sm:text-sm ${
+                      className={`relative z-10 inline-flex min-h-[44px] min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-xl px-2 py-2 text-xs font-extrabold transition-colors sm:text-sm ${
                         isStepActive ? 'text-white' : 'hg-muted hover:text-indigo-600'
                       }`}
                     >
-                      <BdiNum className="rounded-md bg-black/15 px-1.5 py-0.5 text-[11px]">
+                      <BdiNum className="shrink-0 rounded-md bg-black/15 px-1.5 py-0.5 text-[11px]">
                         {step.num}
                       </BdiNum>
-                      <span className={`truncate ${isUrdu ? 'font-urdu-ui' : ''}`}>{step.label}</span>
+                      <span className={`min-w-0 truncate ${isUrdu ? 'font-urdu-ui' : ''}`}>
+                        {step.label}
+                      </span>
                     </button>
                   );
                 })}
